@@ -165,6 +165,8 @@ void CGlassSubsurfaceState::sampleAndRedirect(Render::CRenderContext& ctx, PHLMO
 
         GlassRenderer::blurBackground(ctx, m_sampleFramebuffer, blurRadius, blurIterations, source);
 
+        m_contrast.sampleChanged();
+
         // only here: a deferred frame still holds the sample of the old box, so a move
         // that deferred stays a miss until a frame that can sample it
         m_hasCachedSample     = true;
@@ -350,11 +352,42 @@ void CGlassSubsurfaceState::compositeAndRestore(Render::CRenderContext& ctx, PHL
     maskInfo.sampleUVOffset = Vector2D(0.0, 0.0);
     maskInfo.sampleUVScale  = Vector2D(1.0, 1.0);
 
+    // The gain is measured over the glass box inside the sample (the whole item box when the glass has none).
+    // The caller's framebuffer is bound again here, which is what the measure hands back.
+    GlassRenderer::SSampleMap measureMap = m_sampleMap;
+    std::array<double, 4>     measureBox{0.0, 0.0, pixelBox.w, pixelBox.h};
+    if (maskInfo.glassBoxSizePx.x >= 0.0 && maskInfo.glassBoxSizePx.y >= 0.0 && pixelBox.w > 0.0 && pixelBox.h > 0.0) {
+        measureBox = {maskInfo.glassBoxOffsetPx.x, maskInfo.glassBoxOffsetPx.y, maskInfo.glassBoxSizePx.x, maskInfo.glassBoxSizePx.y};
+        // box UV of the glass box -> box UV of the item -> sample UV
+        const Vector2D boxOffset{measureBox[0] / pixelBox.w, measureBox[1] / pixelBox.h};
+        const Vector2D boxSize{measureBox[2] / pixelBox.w, measureBox[3] / pixelBox.h};
+        measureMap.uvScale  = Vector2D(boxSize.x * m_sampleMap.uvScale.x, boxSize.y * m_sampleMap.uvScale.y);
+        measureMap.uvOffset = Vector2D(boxOffset.x * m_sampleMap.uvScale.x + m_sampleMap.uvOffset.x,
+                                boxOffset.y * m_sampleMap.uvScale.y + m_sampleMap.uvOffset.y);
+    }
+    if (measureBox != m_contrastBox) {
+        m_contrastBox = measureBox;
+        m_contrast.sampleChanged();
+    }
+    const float logicalScale = monitor->m_scale > 0.0f ? static_cast<float>(monitor->m_scale) : 1.0f;
+    const auto  gain = m_contrast.drive(resolveContext, monitor->m_id, m_sampleFramebuffer, measureMap, target,
+                                        Vector2D(measureBox[2] / logicalScale, measureBox[3] / logicalScale));
+    // the map covers the glass box, inside the drawn item box
+    GlassRenderer::SAdaptiveMap adaptiveMap = gain.map;
+    if (adaptiveMap.texture != 0 && measureBox[2] > 0.0 && measureBox[3] > 0.0) {
+        adaptiveMap.uvScale  = Vector2D(pixelBox.w / measureBox[2], pixelBox.h / measureBox[3]);
+        adaptiveMap.uvOffset = Vector2D(-measureBox[0] / measureBox[2], -measureBox[1] / measureBox[3]);
+    }
+    // stops once the measure is in and the gain settled. The whole monitor, as the deferred resample above
+    // does: the item box is in monitor pixels here, not in the logical space of damageBox().
+    if (gain.needsFrame)
+        g_pHyprRenderer->damageMonitor(monitor);
+
     GlassRenderer::applyGlassEffect(ctx,
                                      m_sampleFramebuffer, target,
                                      pixelBox, alpha,
                                      radii, roundingPower, m_sampleMap, resolveContext,
-                                     &maskInfo);
+                                     &maskInfo, 0.0f, nullptr, gain.alpha, &adaptiveMap);
 
     // Record the box/radii/roundingPower/preset already computed above for
     // `hyprctl hyprglass items` (Diagnostics.cpp) — a negative glassBoxSizePx

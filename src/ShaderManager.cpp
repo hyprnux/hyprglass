@@ -41,6 +41,13 @@ bool CShaderManager::compileGlassProgram(SGlassProgram& glass, GlassFeatureMask 
     glassUniforms.texUVScale          = glGetUniformLocation(program, "texUVScale");
     glassUniforms.tintColor           = glGetUniformLocation(program, "tintColor");
     glassUniforms.tintAlpha           = glGetUniformLocation(program, "tintAlpha");
+    glassUniforms.gainColor           = glGetUniformLocation(program, "gainColor");
+    glassUniforms.gainAlpha           = glGetUniformLocation(program, "gainAlpha");
+    glassUniforms.adaptiveLocal       = glGetUniformLocation(program, "adaptiveLocal");
+    glassUniforms.adaptiveMap         = glGetUniformLocation(program, "adaptiveMap");
+    glassUniforms.adaptiveMapSize     = glGetUniformLocation(program, "adaptiveMapSize");
+    glassUniforms.adaptiveMapUVScale  = glGetUniformLocation(program, "adaptiveMapUVScale");
+    glassUniforms.adaptiveMapUVOffset = glGetUniformLocation(program, "adaptiveMapUVOffset");
     glassUniforms.lensDistortion      = glGetUniformLocation(program, "lensDistortion");
     glassUniforms.lensMaxPx           = glGetUniformLocation(program, "lensMaxPx");
     glassUniforms.saturation          = glGetUniformLocation(program, "saturation");
@@ -183,6 +190,38 @@ const SContourPrograms* CShaderManager::contourPrograms() {
     return nullptr;
 }
 
+bool CShaderManager::compileContrastReduceProgram() {
+    // dynamic: a program the driver rejects comes back false instead of aborting the compositor
+    if (!m_reduce.shader->createProgram(g_pHyprOpenGL->m_shaders->TEXVERTSRC, loadShaderSource("contrastreduce.frag"), true, true))
+        return false;
+
+    const auto program = m_reduce.shader->program();
+    m_reduce.tex         = glGetUniformLocation(program, "tex");
+    m_reduce.boxUVOffset = glGetUniformLocation(program, "boxUVOffset");
+    m_reduce.boxUVScale  = glGetUniformLocation(program, "boxUVScale");
+    m_reduce.cells       = glGetUniformLocation(program, "cells");
+    return true;
+}
+
+const SContrastReduceProgram* CShaderManager::contrastReduceProgram() {
+    if (m_reduceCompiled)
+        return &m_reduce;
+    if (m_reduceFailed)
+        return nullptr;
+
+    if (compileContrastReduceProgram()) {
+        m_reduceCompiled = true;
+        return &m_reduce;
+    }
+
+    m_reduceFailed = true;
+    m_reduce.shader->destroy();
+    HyprlandAPI::addNotification(PHANDLE,
+        std::format("[{}] The contrast shader failed to compile, adaptive_contrast has no effect", PLUGIN_NAME),
+        CHyprColor{1.0, 0.6, 0.2, 1.0}, 8000);
+    return nullptr;
+}
+
 void CShaderManager::initializeIfNeeded() {
     if (m_initialized || m_compileFailed)
         return;
@@ -231,6 +270,11 @@ void CShaderManager::destroy() noexcept {
         m_contour.smooth->destroy();
         m_contour.pack->destroy();
     }
+    if (m_reduceCompiled)
+        m_reduce.shader->destroy();
+    m_reduce         = {};
+    m_reduceCompiled = false;
+    m_reduceFailed   = false;
     m_contour         = {};
     m_contourCompiled = false;
     m_contourFailed   = false;

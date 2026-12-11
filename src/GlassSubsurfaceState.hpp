@@ -1,8 +1,10 @@
 #pragma once
 
+#include "ContrastMeter.hpp"
 #include "GlassRenderer.hpp"
 #include "PluginConfig.hpp"
 
+#include <array>
 #include <hyprland/src/desktop/DesktopTypes.hpp>
 #include <hyprland/src/protocols/core/Compositor.hpp>
 #include <hyprland/src/render/Framebuffer.hpp>
@@ -105,6 +107,12 @@ class CGlassSubsurfaceState {
     float                 m_lastRoundingPower = 2.0f;
     std::string           m_lastResolvedPreset;
     SPresetHintOutcome    m_lastPresetHint;
+
+    // The measured glass box of the sample and the eased gain (see ContrastMeter.hpp). The sample is the
+    // whole item box, the glass only the region extents (or the client's own box), so the box measured is
+    // kept and measured again when it changes with the sample cached.
+    SurfaceContrast::CContrastMeter m_contrast;
+    std::array<double, 4>           m_contrastBox{-1.0, -1.0, -1.0, -1.0}; // offset and size in px, as in SMaskInfo
 
     [[nodiscard]] bool        resolveThemeIsDark() const;
     [[nodiscard]] std::string resolvePresetName(SPresetHintOutcome* hintOutcome = nullptr) const;

@@ -42,6 +42,14 @@ struct SMonitorCounters {
     uint64_t frostRebuilds          = 0;
     // Contour: layer outline fields rebuilt (six passes at a fraction of the layer's size each).
     uint64_t contourRebuilds        = 0;
+    // Gain: reduction passes run on a surface's sample, and the readbacks of their cells that completed.
+    uint64_t contrastPasses         = 0;
+    uint64_t contrastReadbacks      = 0;
+    // The lowest and highest gain alpha drawn in the last finished frame; -1 when none was.
+    float    contrastGainMin        = -1.0f;
+    float    contrastGainMax        = -1.0f;
+    float    frameGainMin           = 2.0f; // the frame in progress
+    float    frameGainMax           = -1.0f;
     uint64_t blurPasses             = 0;
     double   sampledMegapixels      = 0.0;
     double   glassMegapixels        = 0.0;
@@ -72,6 +80,10 @@ void recordXrayDeferredResample(MONITORID monitor);
 void recordXrayEvict(MONITORID monitor);
 void recordFrostRebuild(MONITORID monitor);
 void recordContourRebuild(MONITORID monitor);
+void recordContrastPass(MONITORID monitor);
+void recordContrastReadback(MONITORID monitor);
+// The gain alphas a surface draws with this frame, lowest and highest.
+void recordContrastGain(MONITORID monitor, float lowest, float highest);
 void recordBlurPasses(MONITORID monitor, uint64_t passes);
 // GL state found different from what Hyprland's tracker reports; rate-limited notification.
 void recordStateDesync(const char* what);

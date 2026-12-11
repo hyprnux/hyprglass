@@ -1,10 +1,12 @@
 #pragma once
 
 #include "PluginConfig.hpp"
+#include "SurfaceContrast.hpp"
 
 #include <algorithm>
 #include <array>
 #include <cmath>
+#include <optional>
 #include <GLES3/gl32.h>
 #include <hyprland/src/desktop/DesktopTypes.hpp>
 #include <hyprland/src/render/Framebuffer.hpp>
@@ -151,6 +153,17 @@ struct SSampleMap {
     [[nodiscard]] CBox toSample(const CBox& framebufferBox) const;
 };
 
+// adaptive_mode = local: the small map of the backdrop the glass shader reads (see ContrastMeter.hpp). texture 0 = none: the
+// shader then draws with the flat gain alpha. uvScale/uvOffset take the drawn box's UV (v_texcoord) to the map's UV.
+inline constexpr int ADAPTIVE_MAP_TEXTURE_UNIT = 4; // 0 is the sample, 1 the layer mask, 2 frost, 3 contour
+
+struct SAdaptiveMap {
+    GLuint   texture = 0;
+    int      width = 1, height = 1; // texels
+    Vector2D uvScale{1.0, 1.0};
+    Vector2D uvOffset{0.0, 0.0};
+};
+
 [[nodiscard]] SSampleMap sampleMapFor(const CBox& box, const Vector2D& framebufferSize, int downscale);
 
 // True when every pixel of `box`, clipped to the framebuffer, lies inside `damage`: the
@@ -194,6 +207,33 @@ struct SFrostInput {
     float                    amount = 0.0f;
 };
 
+// The style's tint a draw resolves: tint_color and its alpha, as set.
+struct STint {
+    SurfaceContrast::SRgb color;
+    float                 alpha;
+};
+
+[[nodiscard]] STint resolveTint(const SResolveContext& resolveContext);
+
+// The colour the gain lays over the glass: adaptive_color (the theme default when unset) mixed toward accent_color by accent_mix.
+[[nodiscard]] SurfaceContrast::SRgb resolveGainColor(const SResolveContext& resolveContext);
+
+// adaptive_contrast, clamped: 0 when it is off, which includes adaptive_mode = pixel.
+[[nodiscard]] float adaptiveContrastFor(const SResolveContext& resolveContext);
+
+inline constexpr float ADAPTIVE_SPREAD_MIN = 16.0f;
+inline constexpr float ADAPTIVE_SPREAD_MAX = 2000.0f;
+
+// adaptive_spread in logical pixels, clamped.
+[[nodiscard]] float adaptiveSpreadFor(const SResolveContext& resolveContext);
+
+// adaptive_floor and adaptive_ceiling, each clamped to 0..1; the ceiling is never under the floor.
+[[nodiscard]] float adaptiveFloorFor(const SResolveContext& resolveContext);
+[[nodiscard]] float adaptiveCeilingFor(const SResolveContext& resolveContext);
+
+// What the gain is worked out from, resolved as applyGlassEffect() resolves it.
+[[nodiscard]] SurfaceContrast::SSettings contrastSettingsFor(const SResolveContext& resolveContext);
+
 // When mask is non-null (layers only), the shader composites the surface content
 // over the glass effect in a single pass. When mask is null (windows), the shader
 // outputs the glass effect alone.
@@ -208,6 +248,11 @@ struct SFrostInput {
 //
 // frost: windows only, null when the glass is not frosted right now (see SFrostInput).
 //
+// gainAlpha: the alpha of the gain layer (adaptive_color) over the style's tint; none = 0. In local mode the map's alpha
+// replaces it.
+//
+// adaptiveMap: adaptive_mode = local; null or texture 0 when the surface has no map (yet).
+//
 // box: the drawn quad in framebuffer pixels. The glass's up is the screen's up as the
 // user sees it, whatever the monitor's transform.
 void applyGlassEffect(Render::CRenderContext& ctx,
@@ -215,6 +260,7 @@ void applyGlassEffect(Render::CRenderContext& ctx,
                        const CBox& box,
                        float alpha, const std::array<float, 4>& radii, float roundingPower,
                        const SSampleMap& sampleMap, const SResolveContext& resolveContext,
-                       const SMaskInfo* mask = nullptr, float focusLight = 0.0f, const SFrostInput* frost = nullptr);
+                       const SMaskInfo* mask = nullptr, float focusLight = 0.0f, const SFrostInput* frost = nullptr,
+                       std::optional<float> gainAlpha = std::nullopt, const SAdaptiveMap* adaptiveMap = nullptr);
 
 } // namespace GlassRenderer
