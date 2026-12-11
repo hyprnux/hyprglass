@@ -18,10 +18,12 @@ struct SThemeDefaults {
     float vibrancyDarkness;
     float adaptiveDim;
     float adaptiveBoost;
+    int64_t textColor;     // 0xRRGGBBAA, alpha unused: the colour adaptive_contrast measures against
+    int64_t adaptiveColor; // 0xRRGGBBAA, alpha unused: the colour the gain lays over the glass
 };
 
-inline constexpr SThemeDefaults DARK_THEME_DEFAULTS  = {0.82f, 0.90f, 0.80f, 0.15f, 0.0f, 0.4f, 0.0f};
-inline constexpr SThemeDefaults LIGHT_THEME_DEFAULTS = {1.12f, 0.92f, 0.85f, 0.12f, 0.0f, 0.0f, 0.4f};
+inline constexpr SThemeDefaults DARK_THEME_DEFAULTS  = {0.82f, 0.90f, 0.80f, 0.15f, 0.0f, 0.4f, 0.0f, 0xf5f5faff, 0x0f0f17ff};
+inline constexpr SThemeDefaults LIGHT_THEME_DEFAULTS = {1.12f, 0.92f, 0.85f, 0.12f, 0.0f, 0.0f, 0.4f, 0x0f0f17ff, 0xf5f5faff};
 
 // Global config defaults — values registered as the Lua config defaults for effect settings.
 // Theme-sensitive settings (brightness, contrast, etc.) use SENTINEL at global
@@ -58,6 +60,11 @@ namespace GlobalDefaults {
     inline constexpr int64_t FOCUS_LIGHT_COLOR    = 0xffffff00;
     inline constexpr float   FROST                = 0.0f; // 0 = no frost behind windows
     inline constexpr float   FROST_BLUR           = 3.0f; // extra blur, in blur_strength units
+    inline constexpr float   ADAPTIVE_CONTRAST    = 0.0f; // 0 = no automatic gain
+    inline constexpr float   ACCENT_MIX           = 0.0f; // 0 = adaptive_color as set
+    inline constexpr float   ADAPTIVE_SPREAD      = 200.0f; // logical px, for adaptive_mode = "local"
+    inline constexpr float   ADAPTIVE_FLOOR       = 0.0f; // the gain alpha at least
+    inline constexpr float   ADAPTIVE_CEILING     = 0.9f; // the gain alpha at most
 } // namespace GlobalDefaults
 
 // ── Built-in presets ─────────────────────────────────────────────────────────

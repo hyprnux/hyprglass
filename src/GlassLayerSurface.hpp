@@ -1,5 +1,6 @@
 #pragma once
 
+#include "ContrastMeter.hpp"
 #include "Contour.hpp"
 #include "GlassRenderer.hpp"
 #include "PluginConfig.hpp"
@@ -133,6 +134,14 @@ class CGlassLayerSurface {
     bool         m_redirectedThisFrame = false;
 
     void damageSampleRegion();
+
+    // The measured sample and the eased gain (see ContrastMeter.hpp). The gain is worked out in
+    // sampleAndRedirect(), while the caller's framebuffer is bound, and drawn by compositeAndRestore().
+    SurfaceContrast::CContrastMeter m_contrast;
+    std::optional<float>            m_gainAlpha;
+    GlassRenderer::SAdaptiveMap     m_gainMap;
+    // The glass box only, unlike damageSampleRegion(): the gain settling changes nothing around it.
+    void damageGain();
 
     // The cached sample came from the x-ray snapshot: switching x-ray on or off
     // must not reuse a sample of the other.

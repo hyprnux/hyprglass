@@ -23,6 +23,80 @@ static GLuint fbId(const SP<Render::IFramebuffer>& framebuffer) {
     return dynamic_cast<Render::GL::CGLFramebuffer*>(framebuffer.get())->getFBID();
 }
 
+static SurfaceContrast::SRgb rgbOf(int64_t packed) {
+    return {static_cast<float>((packed >> 24) & 0xFF) / 255.0f, static_cast<float>((packed >> 16) & 0xFF) / 255.0f,
+            static_cast<float>((packed >> 8) & 0xFF) / 255.0f};
+}
+
+STint resolveTint(const SResolveContext& resolveContext) {
+    const int64_t packed = resolvePresetInt(resolveContext, &SPresetValues::tintColor, &SOverridableConfig::tintColor, GlobalDefaults::TINT_COLOR);
+    return {rgbOf(packed), static_cast<float>(packed & 0xFF) / 255.0f};
+}
+
+SurfaceContrast::SRgb resolveGainColor(const SResolveContext& resolveContext) {
+    const auto&   defaults = resolveContext.isDark ? DARK_THEME_DEFAULTS : LIGHT_THEME_DEFAULTS;
+    const int64_t packed   = resolvePresetInt(resolveContext, &SPresetValues::adaptiveColor, &SOverridableConfig::adaptiveColor, defaults.adaptiveColor);
+    const float   amount   = resolvePresetFloat(resolveContext, &SPresetValues::accentMix, &SOverridableConfig::accentMix, GlobalDefaults::ACCENT_MIX);
+    // unset reads as a negative value, whatever the colour
+    const int64_t accent   = resolvePresetInt(resolveContext, &SPresetValues::accentColor, &SOverridableConfig::accentColor);
+
+    SurfaceContrast::SRgb color = rgbOf(packed);
+    if (accent >= 0 && amount > 0.0f)
+        color = SurfaceContrast::mixAccent(color, rgbOf(accent), amount);
+    return color;
+}
+
+float adaptiveContrastFor(const SResolveContext& resolveContext) {
+    // pixel mode measures nothing, whatever adaptive_contrast says
+    if (resolveAdaptiveMode(resolveContext) == EAdaptiveMode::PIXEL)
+        return 0.0f;
+
+    const float value = resolvePresetFloat(resolveContext, &SPresetValues::adaptiveContrast, &SOverridableConfig::adaptiveContrast, GlobalDefaults::ADAPTIVE_CONTRAST);
+    // not std::clamp: a NaN must read as off
+    return value > 0.0f ? std::min(value, SurfaceContrast::TARGET_MAX) : 0.0f;
+}
+
+float adaptiveSpreadFor(const SResolveContext& resolveContext) {
+    const float value = resolvePresetFloat(resolveContext, &SPresetValues::adaptiveSpread, &SOverridableConfig::adaptiveSpread, GlobalDefaults::ADAPTIVE_SPREAD);
+    return std::isfinite(value) ? std::clamp(value, ADAPTIVE_SPREAD_MIN, ADAPTIVE_SPREAD_MAX) : GlobalDefaults::ADAPTIVE_SPREAD;
+}
+
+float adaptiveFloorFor(const SResolveContext& resolveContext) {
+    const float value = resolvePresetFloat(resolveContext, &SPresetValues::adaptiveFloor, &SOverridableConfig::adaptiveFloor, GlobalDefaults::ADAPTIVE_FLOOR);
+    // not std::clamp: a NaN reads as 0
+    return value > 0.0f ? std::min(value, 1.0f) : 0.0f;
+}
+
+float adaptiveCeilingFor(const SResolveContext& resolveContext) {
+    const float value   = resolvePresetFloat(resolveContext, &SPresetValues::adaptiveCeiling, &SOverridableConfig::adaptiveCeiling, GlobalDefaults::ADAPTIVE_CEILING);
+    const float ceiling = value > 0.0f ? std::min(value, 1.0f) : 0.0f;
+    return std::max(ceiling, adaptiveFloorFor(resolveContext));
+}
+
+SurfaceContrast::SSettings contrastSettingsFor(const SResolveContext& ctx) {
+    const auto& defaults = ctx.isDark ? DARK_THEME_DEFAULTS : LIGHT_THEME_DEFAULTS;
+
+    SurfaceContrast::SSettings settings;
+    settings.tone.brightness       = resolvePresetFloat(ctx, &SPresetValues::brightness, &SOverridableConfig::brightness, defaults.brightness);
+    settings.tone.contrast         = resolvePresetFloat(ctx, &SPresetValues::contrast, &SOverridableConfig::contrast, defaults.contrast);
+    settings.tone.saturation       = resolvePresetFloat(ctx, &SPresetValues::saturation, &SOverridableConfig::saturation, defaults.saturation);
+    settings.tone.vibrancy         = resolvePresetFloat(ctx, &SPresetValues::vibrancy, &SOverridableConfig::vibrancy, defaults.vibrancy);
+    settings.tone.vibrancyDarkness = resolvePresetFloat(ctx, &SPresetValues::vibrancyDarkness, &SOverridableConfig::vibrancyDarkness, defaults.vibrancyDarkness);
+    settings.tone.adaptiveDim      = resolvePresetFloat(ctx, &SPresetValues::adaptiveDim, &SOverridableConfig::adaptiveDim, defaults.adaptiveDim);
+    settings.tone.adaptiveBoost    = resolvePresetFloat(ctx, &SPresetValues::adaptiveBoost, &SOverridableConfig::adaptiveBoost, defaults.adaptiveBoost);
+
+    const STint tint     = resolveTint(ctx);
+    settings.tint        = tint.color;
+    settings.gain        = resolveGainColor(ctx);
+    settings.styleAlpha  = tint.alpha;
+    settings.text        = rgbOf(resolvePresetInt(ctx, &SPresetValues::textColor, &SOverridableConfig::textColor, defaults.textColor));
+    settings.target      = adaptiveContrastFor(ctx);
+    settings.spreadPx    = adaptiveSpreadFor(ctx);
+    settings.gainFloor   = adaptiveFloorFor(ctx);
+    settings.gainCeiling = adaptiveCeilingFor(ctx);
+    return settings;
+}
+
 static void uploadThemeUniforms(const SResolveContext& ctx, const SGlassProgram& program) {
     const auto& uniforms    = program.uniforms;
     const auto& glassShader = program.shader;
@@ -479,7 +553,8 @@ void applyGlassEffect(Render::CRenderContext& ctx,
                        const CBox& box,
                        float alpha, const std::array<float, 4>& radii, float roundingPower,
                        const SSampleMap& sampleMap, const SResolveContext& resolveContext,
-                       const SMaskInfo* mask, float focusLight, const SFrostInput* frost) {
+                       const SMaskInfo* mask, float focusLight, const SFrostInput* frost, std::optional<float> gainAlpha,
+                       const SAdaptiveMap* adaptiveMap) {
     if (!sampleFramebuffer || !targetFramebuffer)
         return;
 
@@ -642,13 +717,30 @@ void applyGlassEffect(Render::CRenderContext& ctx,
 
     uploadThemeUniforms(resolveContext, program);
 
-    const int64_t tintColorValue = resolvePresetInt(resolveContext, &SPresetValues::tintColor, &SOverridableConfig::tintColor, GlobalDefaults::TINT_COLOR);
-    glUniform3f(uniforms.tintColor,
-        static_cast<float>((tintColorValue >> 24) & 0xFF) / 255.0f,
-        static_cast<float>((tintColorValue >> 16) & 0xFF) / 255.0f,
-        static_cast<float>((tintColorValue >> 8) & 0xFF) / 255.0f);
-    glUniform1f(uniforms.tintAlpha,
-        static_cast<float>(tintColorValue & 0xFF) / 255.0f);
+    const STint tint = resolveTint(resolveContext);
+    glUniform3f(uniforms.tintColor, tint.color.r, tint.color.g, tint.color.b);
+    glUniform1f(uniforms.tintAlpha, tint.alpha);
+    const bool mapped = adaptiveMap && adaptiveMap->texture != 0;
+    // with no gain drawn its colour is not resolved: the shader mixes it in at alpha 0
+    if (gainAlpha || mapped) {
+        const SurfaceContrast::SRgb gain = resolveGainColor(resolveContext);
+        glUniform3f(uniforms.gainColor, gain.r, gain.g, gain.b);
+    }
+    glUniform1f(uniforms.gainAlpha, gainAlpha.value_or(0.0f));
+
+    // adaptive_mode = local: the map on its own unit; every draw says whether it is used, the program keeps its uniforms
+    if (mapped) {
+        g_pHyprOpenGL->setActiveTexture(GL_TEXTURE0 + ADAPTIVE_MAP_TEXTURE_UNIT);
+        glBindTexture(GL_TEXTURE_2D, adaptiveMap->texture);
+        g_pHyprOpenGL->setActiveTexture(GL_TEXTURE0);
+        glUniform1i(uniforms.adaptiveLocal, 1);
+        glUniform1i(uniforms.adaptiveMap, ADAPTIVE_MAP_TEXTURE_UNIT);
+        glUniform2f(uniforms.adaptiveMapSize, static_cast<float>(adaptiveMap->width), static_cast<float>(adaptiveMap->height));
+        glUniform2f(uniforms.adaptiveMapUVScale, static_cast<float>(adaptiveMap->uvScale.x), static_cast<float>(adaptiveMap->uvScale.y));
+        glUniform2f(uniforms.adaptiveMapUVOffset, static_cast<float>(adaptiveMap->uvOffset.x), static_cast<float>(adaptiveMap->uvOffset.y));
+    } else {
+        glUniform1i(uniforms.adaptiveLocal, 0);
+    }
 
     const int64_t fresnelColorValue = resolvePresetInt(resolveContext, &SPresetValues::fresnelColor, &SOverridableConfig::fresnelColor);
     glUniform3f(uniforms.fresnelColor,
