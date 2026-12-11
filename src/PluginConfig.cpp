@@ -148,6 +148,15 @@ void registerConfig(HANDLE handle) {
     addConfigValue<Config::Values::Int>(handle, ConfigKeys::FOCUS_LIGHT_COLOR, Config::INTEGER{GlobalDefaults::FOCUS_LIGHT_COLOR});
     addConfigValue<Config::Values::Float>(handle, ConfigKeys::FROST, Config::FLOAT{GlobalDefaults::FROST});
     addConfigValue<Config::Values::Float>(handle, ConfigKeys::FROST_BLUR, Config::FLOAT{GlobalDefaults::FROST_BLUR});
+    addConfigValue<Config::Values::Float>(handle, ConfigKeys::ADAPTIVE_CONTRAST, Config::FLOAT{GlobalDefaults::ADAPTIVE_CONTRAST});
+    addConfigValue<Config::Values::Int>(handle, ConfigKeys::TEXT_COLOR, Config::INTEGER{SENTINEL_INT});
+    addConfigValue<Config::Values::Int>(handle, ConfigKeys::ACCENT_COLOR, Config::INTEGER{SENTINEL_INT});
+    addConfigValue<Config::Values::Int>(handle, ConfigKeys::ADAPTIVE_COLOR, Config::INTEGER{SENTINEL_INT});
+    addConfigValue<Config::Values::Float>(handle, ConfigKeys::ACCENT_MIX, Config::FLOAT{GlobalDefaults::ACCENT_MIX});
+    addConfigValue<Config::Values::String>(handle, ConfigKeys::ADAPTIVE_MODE, Config::STRING{"pixel"});
+    addConfigValue<Config::Values::Float>(handle, ConfigKeys::ADAPTIVE_SPREAD, Config::FLOAT{GlobalDefaults::ADAPTIVE_SPREAD});
+    addConfigValue<Config::Values::Float>(handle, ConfigKeys::ADAPTIVE_FLOOR, Config::FLOAT{GlobalDefaults::ADAPTIVE_FLOOR});
+    addConfigValue<Config::Values::Float>(handle, ConfigKeys::ADAPTIVE_CEILING, Config::FLOAT{GlobalDefaults::ADAPTIVE_CEILING});
 
     // Dark theme overrides — all sentinel (inherit from global)
     addConfigValue<Config::Values::Float>(handle, ConfigKeys::DARK_BLUR_STRENGTH, Config::FLOAT{SENTINEL_FLOAT});
@@ -188,6 +197,15 @@ void registerConfig(HANDLE handle) {
     addConfigValue<Config::Values::Int>(handle, ConfigKeys::DARK_FOCUS_LIGHT_COLOR, Config::INTEGER{SENTINEL_INT});
     addConfigValue<Config::Values::Float>(handle, ConfigKeys::DARK_FROST, Config::FLOAT{SENTINEL_FLOAT});
     addConfigValue<Config::Values::Float>(handle, ConfigKeys::DARK_FROST_BLUR, Config::FLOAT{SENTINEL_FLOAT});
+    addConfigValue<Config::Values::Float>(handle, ConfigKeys::DARK_ADAPTIVE_CONTRAST, Config::FLOAT{SENTINEL_FLOAT});
+    addConfigValue<Config::Values::Int>(handle, ConfigKeys::DARK_TEXT_COLOR, Config::INTEGER{SENTINEL_INT});
+    addConfigValue<Config::Values::Int>(handle, ConfigKeys::DARK_ACCENT_COLOR, Config::INTEGER{SENTINEL_INT});
+    addConfigValue<Config::Values::Int>(handle, ConfigKeys::DARK_ADAPTIVE_COLOR, Config::INTEGER{SENTINEL_INT});
+    addConfigValue<Config::Values::Float>(handle, ConfigKeys::DARK_ACCENT_MIX, Config::FLOAT{SENTINEL_FLOAT});
+    addConfigValue<Config::Values::String>(handle, ConfigKeys::DARK_ADAPTIVE_MODE, Config::STRING{});
+    addConfigValue<Config::Values::Float>(handle, ConfigKeys::DARK_ADAPTIVE_SPREAD, Config::FLOAT{SENTINEL_FLOAT});
+    addConfigValue<Config::Values::Float>(handle, ConfigKeys::DARK_ADAPTIVE_FLOOR, Config::FLOAT{SENTINEL_FLOAT});
+    addConfigValue<Config::Values::Float>(handle, ConfigKeys::DARK_ADAPTIVE_CEILING, Config::FLOAT{SENTINEL_FLOAT});
 
     // Light theme overrides — all sentinel (inherit from global)
     addConfigValue<Config::Values::Float>(handle, ConfigKeys::LIGHT_BLUR_STRENGTH, Config::FLOAT{SENTINEL_FLOAT});
@@ -228,6 +246,15 @@ void registerConfig(HANDLE handle) {
     addConfigValue<Config::Values::Int>(handle, ConfigKeys::LIGHT_FOCUS_LIGHT_COLOR, Config::INTEGER{SENTINEL_INT});
     addConfigValue<Config::Values::Float>(handle, ConfigKeys::LIGHT_FROST, Config::FLOAT{SENTINEL_FLOAT});
     addConfigValue<Config::Values::Float>(handle, ConfigKeys::LIGHT_FROST_BLUR, Config::FLOAT{SENTINEL_FLOAT});
+    addConfigValue<Config::Values::Float>(handle, ConfigKeys::LIGHT_ADAPTIVE_CONTRAST, Config::FLOAT{SENTINEL_FLOAT});
+    addConfigValue<Config::Values::Int>(handle, ConfigKeys::LIGHT_TEXT_COLOR, Config::INTEGER{SENTINEL_INT});
+    addConfigValue<Config::Values::Int>(handle, ConfigKeys::LIGHT_ACCENT_COLOR, Config::INTEGER{SENTINEL_INT});
+    addConfigValue<Config::Values::Int>(handle, ConfigKeys::LIGHT_ADAPTIVE_COLOR, Config::INTEGER{SENTINEL_INT});
+    addConfigValue<Config::Values::Float>(handle, ConfigKeys::LIGHT_ACCENT_MIX, Config::FLOAT{SENTINEL_FLOAT});
+    addConfigValue<Config::Values::String>(handle, ConfigKeys::LIGHT_ADAPTIVE_MODE, Config::STRING{});
+    addConfigValue<Config::Values::Float>(handle, ConfigKeys::LIGHT_ADAPTIVE_SPREAD, Config::FLOAT{SENTINEL_FLOAT});
+    addConfigValue<Config::Values::Float>(handle, ConfigKeys::LIGHT_ADAPTIVE_FLOOR, Config::FLOAT{SENTINEL_FLOAT});
+    addConfigValue<Config::Values::Float>(handle, ConfigKeys::LIGHT_ADAPTIVE_CEILING, Config::FLOAT{SENTINEL_FLOAT});
 
     // Lua callbacks for custom presets, layers and config.
     HyprlandAPI::addLuaFunction(handle, "hyprglass", "preset", handleLuaPreset);
@@ -273,7 +300,11 @@ static void initOverridablePointers(HANDLE handle, SOverridableConfig& layer,
                                     const char* bevelAngle, const char* bevelShadow,
                                     const char* selfSample, const char* xray,
                                     const char* focusLight, const char* focusLightColor,
-                                    const char* frost, const char* frostBlur) {
+                                    const char* frost, const char* frostBlur,
+                                    const char* adaptiveContrast, const char* textColor,
+                                    const char* accentColor, const char* accentMix,
+                                    const char* adaptiveSpread, const char* adaptiveMode, const char* adaptiveColor,
+                                    const char* adaptiveFloor, const char* adaptiveCeiling) {
     layer.blurStrength        = getStaticPtr<Config::FLOAT>(handle, blurStrength);
     layer.blurIterations      = getStaticPtr<Config::INTEGER>(handle, blurIterations);
     layer.noiseStrength       = getStaticPtr<Config::FLOAT>(handle, noiseStrength);
@@ -312,6 +343,15 @@ static void initOverridablePointers(HANDLE handle, SOverridableConfig& layer,
     layer.focusLightColor     = getStaticPtr<Config::INTEGER>(handle, focusLightColor);
     layer.frost               = getStaticPtr<Config::FLOAT>(handle, frost);
     layer.frostBlur           = getStaticPtr<Config::FLOAT>(handle, frostBlur);
+    layer.adaptiveContrast    = getStaticPtr<Config::FLOAT>(handle, adaptiveContrast);
+    layer.textColor           = getStaticPtr<Config::INTEGER>(handle, textColor);
+    layer.accentColor         = getStaticPtr<Config::INTEGER>(handle, accentColor);
+    layer.accentMix           = getStaticPtr<Config::FLOAT>(handle, accentMix);
+    layer.adaptiveSpread      = getStaticPtr<Config::FLOAT>(handle, adaptiveSpread);
+    layer.adaptiveFloor       = getStaticPtr<Config::FLOAT>(handle, adaptiveFloor);
+    layer.adaptiveCeiling     = getStaticPtr<Config::FLOAT>(handle, adaptiveCeiling);
+    layer.adaptiveMode        = getStringPtr(handle, adaptiveMode);
+    layer.adaptiveColor       = getStaticPtr<Config::INTEGER>(handle, adaptiveColor);
 }
 
 void initConfigPointers(HANDLE handle, SPluginConfig& config) {
@@ -372,7 +412,11 @@ void initConfigPointers(HANDLE handle, SPluginConfig& config) {
         ConfigKeys::BEVEL_ANGLE, ConfigKeys::BEVEL_SHADOW,
         ConfigKeys::SELF_SAMPLE, ConfigKeys::XRAY,
         ConfigKeys::FOCUS_LIGHT, ConfigKeys::FOCUS_LIGHT_COLOR,
-        ConfigKeys::FROST, ConfigKeys::FROST_BLUR);
+        ConfigKeys::FROST, ConfigKeys::FROST_BLUR,
+        ConfigKeys::ADAPTIVE_CONTRAST, ConfigKeys::TEXT_COLOR,
+        ConfigKeys::ACCENT_COLOR, ConfigKeys::ACCENT_MIX,
+        ConfigKeys::ADAPTIVE_SPREAD, ConfigKeys::ADAPTIVE_MODE, ConfigKeys::ADAPTIVE_COLOR,
+        ConfigKeys::ADAPTIVE_FLOOR, ConfigKeys::ADAPTIVE_CEILING);
 
     initOverridablePointers(handle, config.dark,
         ConfigKeys::DARK_BLUR_STRENGTH, ConfigKeys::DARK_BLUR_ITERATIONS, ConfigKeys::DARK_NOISE_STRENGTH,
@@ -394,7 +438,11 @@ void initConfigPointers(HANDLE handle, SPluginConfig& config) {
         ConfigKeys::DARK_BEVEL_ANGLE, ConfigKeys::DARK_BEVEL_SHADOW,
         ConfigKeys::DARK_SELF_SAMPLE, ConfigKeys::DARK_XRAY,
         ConfigKeys::DARK_FOCUS_LIGHT, ConfigKeys::DARK_FOCUS_LIGHT_COLOR,
-        ConfigKeys::DARK_FROST, ConfigKeys::DARK_FROST_BLUR);
+        ConfigKeys::DARK_FROST, ConfigKeys::DARK_FROST_BLUR,
+        ConfigKeys::DARK_ADAPTIVE_CONTRAST, ConfigKeys::DARK_TEXT_COLOR,
+        ConfigKeys::DARK_ACCENT_COLOR, ConfigKeys::DARK_ACCENT_MIX,
+        ConfigKeys::DARK_ADAPTIVE_SPREAD, ConfigKeys::DARK_ADAPTIVE_MODE, ConfigKeys::DARK_ADAPTIVE_COLOR,
+        ConfigKeys::DARK_ADAPTIVE_FLOOR, ConfigKeys::DARK_ADAPTIVE_CEILING);
 
     initOverridablePointers(handle, config.light,
         ConfigKeys::LIGHT_BLUR_STRENGTH, ConfigKeys::LIGHT_BLUR_ITERATIONS, ConfigKeys::LIGHT_NOISE_STRENGTH,
@@ -416,7 +464,11 @@ void initConfigPointers(HANDLE handle, SPluginConfig& config) {
         ConfigKeys::LIGHT_BEVEL_ANGLE, ConfigKeys::LIGHT_BEVEL_SHADOW,
         ConfigKeys::LIGHT_SELF_SAMPLE, ConfigKeys::LIGHT_XRAY,
         ConfigKeys::LIGHT_FOCUS_LIGHT, ConfigKeys::LIGHT_FOCUS_LIGHT_COLOR,
-        ConfigKeys::LIGHT_FROST, ConfigKeys::LIGHT_FROST_BLUR);
+        ConfigKeys::LIGHT_FROST, ConfigKeys::LIGHT_FROST_BLUR,
+        ConfigKeys::LIGHT_ADAPTIVE_CONTRAST, ConfigKeys::LIGHT_TEXT_COLOR,
+        ConfigKeys::LIGHT_ACCENT_COLOR, ConfigKeys::LIGHT_ACCENT_MIX,
+        ConfigKeys::LIGHT_ADAPTIVE_SPREAD, ConfigKeys::LIGHT_ADAPTIVE_MODE, ConfigKeys::LIGHT_ADAPTIVE_COLOR,
+        ConfigKeys::LIGHT_ADAPTIVE_FLOOR, ConfigKeys::LIGHT_ADAPTIVE_CEILING);
 }
 
 // ── Preset values ────────────────────────────────────────────────────────────
@@ -457,6 +509,11 @@ static float* presetFloatField(SPresetValues& values, std::string_view key) {
     if (key == "focus_light")          return &values.focusLight;
     if (key == "frost")                return &values.frost;
     if (key == "frost_blur")           return &values.frostBlur;
+    if (key == "adaptive_contrast")    return &values.adaptiveContrast;
+    if (key == "accent_mix")           return &values.accentMix;
+    if (key == "adaptive_spread")      return &values.adaptiveSpread;
+    if (key == "adaptive_floor")       return &values.adaptiveFloor;
+    if (key == "adaptive_ceiling")     return &values.adaptiveCeiling;
     return nullptr;
 }
 
@@ -467,6 +524,9 @@ static int64_t* presetIntField(SPresetValues& values, std::string_view key) {
     if (key == "bevel_color")     return &values.bevelColor;
     if (key == "xray")            return &values.xray;
     if (key == "focus_light_color") return &values.focusLightColor;
+    if (key == "text_color")        return &values.textColor;
+    if (key == "accent_color")      return &values.accentColor;
+    if (key == "adaptive_color")    return &values.adaptiveColor;
     return nullptr;
 }
 
@@ -512,6 +572,15 @@ static void mergePresetValues(SPresetValues& target, const SPresetValues& overri
     mergeInt(target.focusLightColor, overrides.focusLightColor);
     mergeFloat(target.frost, overrides.frost);
     mergeFloat(target.frostBlur, overrides.frostBlur);
+    mergeFloat(target.adaptiveContrast, overrides.adaptiveContrast);
+    mergeInt(target.textColor, overrides.textColor);
+    mergeInt(target.accentColor, overrides.accentColor);
+    mergeInt(target.adaptiveColor, overrides.adaptiveColor);
+    mergeFloat(target.accentMix, overrides.accentMix);
+    mergeFloat(target.adaptiveSpread, overrides.adaptiveSpread);
+    mergeFloat(target.adaptiveFloor, overrides.adaptiveFloor);
+    mergeFloat(target.adaptiveCeiling, overrides.adaptiveCeiling);
+    mergeInt(target.adaptiveMode, overrides.adaptiveMode);
 }
 
 // Set by every hyprglass.* call, cleared before each reload.
@@ -703,9 +772,26 @@ static std::optional<double> luaPresetValue(lua_State* L, int index) {
     return luaFiniteNumber(L, index);
 }
 
+std::optional<EAdaptiveMode> parseAdaptiveMode(std::string_view value) {
+    if (value == "pixel")   return EAdaptiveMode::PIXEL;
+    if (value == "uniform") return EAdaptiveMode::UNIFORM;
+    if (value == "local")   return EAdaptiveMode::LOCAL;
+    return std::nullopt;
+}
+
 // Stack: the key (a string) at -2 and its value at -1. scope names the table in the messages.
 static void readPresetField(lua_State* L, SPresetValues& values, const std::string& scope) {
     const std::string_view key = lua_tostring(L, -2);
+
+    // the one string-valued style key: a name, kept as an EAdaptiveMode
+    if (key == "adaptive_mode") {
+        const auto mode = lua_type(L, -1) == LUA_TSTRING ? parseAdaptiveMode(lua_tostring(L, -1)) : std::nullopt;
+        if (mode)
+            values.adaptiveMode = static_cast<int64_t>(*mode);
+        else
+            reportLuaError(L, "preset", std::format("'adaptive_mode' in '{}' expects \"pixel\", \"uniform\" or \"local\"", scope));
+        return;
+    }
 
     float*   floatField = presetFloatField(values, key);
     int64_t* intField   = floatField ? nullptr : presetIntField(values, key);
@@ -829,8 +915,8 @@ static std::optional<SLayerShape> readLuaLayerShape(lua_State* L, int tableIdx) 
 }
 
 // What hyprglass.layer takes in its table and in its popups table; anything else is reported.
-static constexpr std::array<std::string_view, 8> LAYER_SETTINGS = {"exclude", "preset", "mask_threshold", "mask_feather", "live_resample", "mask_mode", "shape", "popups"};
-static constexpr std::array<std::string_view, 6> POPUP_SETTINGS = {"enabled", "preset", "mask_mode", "mask_threshold", "mask_feather", "shape"};
+static constexpr std::array<std::string_view, 9> LAYER_SETTINGS = {"exclude", "preset", "theme", "mask_threshold", "mask_feather", "live_resample", "mask_mode", "shape", "popups"};
+static constexpr std::array<std::string_view, 7> POPUP_SETTINGS = {"enabled", "preset", "theme", "mask_mode", "mask_threshold", "mask_feather", "shape"};
 
 // Reads the settings of the table at tableIdx (absolute index). scope is empty for the layer's own
 // table, else the key of the nested table, named in the messages.
@@ -866,6 +952,20 @@ static void readSurfaceGlassSettings(lua_State* L, int tableIdx, const std::stri
             settings.preset = std::move(preset);
     } else if (!lua_isnil(L, -1)) {
         typeError("preset", "a preset name");
+    }
+    lua_pop(L, 1);
+
+    lua_getfield(L, tableIdx, "theme");
+    if (lua_type(L, -1) == LUA_TSTRING) {
+        const std::string_view theme = lua_tostring(L, -1);
+        if (theme == "dark")
+            settings.themeDark = true;
+        else if (theme == "light")
+            settings.themeDark = false;
+        else if (!theme.empty())
+            typeError("theme", "\"dark\", \"light\" or \"\"");
+    } else if (!lua_isnil(L, -1)) {
+        typeError("theme", "\"dark\", \"light\" or \"\"");
     }
     lua_pop(L, 1);
 
@@ -986,6 +1086,7 @@ static void mergeSurfaceGlassSettings(SSurfaceGlassSettings& target, const SSurf
             field = value;
     };
     take(target.preset, overrides.preset);
+    take(target.themeDark, overrides.themeDark);
     take(target.maskMode, overrides.maskMode);
     take(target.maskThreshold, overrides.maskThreshold);
     take(target.maskFeather, overrides.maskFeather);
@@ -1031,6 +1132,23 @@ void validateConfig() {
             {"time", (uint64_t)5000},
             {"color", CHyprColor{1.0, 0.8, 0.2, 1.0}},
         });
+    }
+
+    const std::array<std::pair<const char*, const StringConfigPtr*>, 3> adaptiveModes = {{
+        {"adaptive_mode", &config.global.adaptiveMode},
+        {"dark:adaptive_mode", &config.dark.adaptiveMode},
+        {"light:adaptive_mode", &config.light.adaptiveMode},
+    }};
+    for (const auto& [name, pointer] : adaptiveModes) {
+        const auto mode = readStringConfig(*pointer);
+        // empty is unset on the dark and light tiers
+        if (!mode.empty() && !parseAdaptiveMode(mode)) {
+            HyprlandAPI::addNotificationV2(PHANDLE, {
+                {"text", std::string("[hyprglass] Invalid ") + name + " '" + std::string(mode) + "', expected 'pixel', 'uniform' or 'local'. Keeping the inherited mode."},
+                {"time", (uint64_t)5000},
+                {"color", CHyprColor{1.0, 0.8, 0.2, 1.0}},
+            });
+        }
     }
 
     const auto popupMaskMode = readStringConfig(config.layersPopups.maskMode);
@@ -1217,4 +1335,35 @@ int64_t resolvePresetInt(
 ) {
     return resolvePresetIntImpl(context.presetName, context.isDark, presetField, configField,
                                 context.config, context.customPresets, hardcodedDefault, 0);
+}
+
+static std::optional<EAdaptiveMode> adaptiveModeOf(const StringConfigPtr& ptr) {
+    return parseAdaptiveMode(readStringConfig(ptr));
+}
+
+static EAdaptiveMode resolveAdaptiveModeImpl(const std::string& presetName, bool isDark, const SPluginConfig& config,
+                                             const std::unordered_map<std::string, SCustomPreset>& customPresets, int depth) {
+    // stored values are always valid modes: the Lua parser rejects anything else
+    if (depth < MAX_PRESET_INHERITANCE_DEPTH) {
+        if (auto it = customPresets.find(presetName); it != customPresets.end()) {
+            const auto& preset = it->second;
+
+            const auto& themeVariant = isDark ? preset.dark : preset.light;
+            if (themeVariant.adaptiveMode >= 0) return static_cast<EAdaptiveMode>(themeVariant.adaptiveMode);
+
+            if (preset.shared.adaptiveMode >= 0) return static_cast<EAdaptiveMode>(preset.shared.adaptiveMode);
+
+            if (!preset.inherits.empty())
+                return resolveAdaptiveModeImpl(preset.inherits, isDark, config, customPresets, depth + 1);
+        }
+    }
+
+    if (const auto mode = adaptiveModeOf((isDark ? config.dark : config.light).adaptiveMode)) return *mode;
+    if (const auto mode = adaptiveModeOf(config.global.adaptiveMode)) return *mode;
+
+    return EAdaptiveMode::PIXEL;
+}
+
+EAdaptiveMode resolveAdaptiveMode(const SResolveContext& context) {
+    return resolveAdaptiveModeImpl(context.presetName, context.isDark, context.config, context.customPresets, 0);
 }

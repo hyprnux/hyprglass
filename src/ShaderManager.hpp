@@ -20,6 +20,13 @@ struct SGlassUniforms {
     GLint texUVScale = -1;
     GLint tintColor = -1;
     GLint tintAlpha = -1;
+    GLint gainColor = -1;
+    GLint gainAlpha = -1;
+    GLint adaptiveLocal = -1;         // 1: the gain alpha and the dim/boost curve come from adaptiveMap
+    GLint adaptiveMap = -1;
+    GLint adaptiveMapSize = -1;
+    GLint adaptiveMapUVScale = -1;
+    GLint adaptiveMapUVOffset = -1;
     GLint lensDistortion = -1;
     GLint lensMaxPx = -1;
     GLint saturation = -1;
@@ -112,6 +119,12 @@ struct SContourPrograms {
     } packUniforms;
 };
 
+// The program that reduces a window's sample to a grid of mean colours (see ContrastMeter.hpp).
+struct SContrastReduceProgram {
+    SP<CShader> shader = makeShared<CShader>();
+    GLint       tex = -1, boxUVOffset = -1, boxUVScale = -1, cells = -1;
+};
+
 // One compiled variant of the glass program, with the uniform locations of that program.
 struct SGlassProgram {
     SP<CShader>    shader = makeShared<CShader>();
@@ -140,6 +153,10 @@ class CShaderManager {
     // reported once, not retried before the plugin is reloaded.
     [[nodiscard]] const SContourPrograms* contourPrograms();
 
+    // The contrast reduction program, compiled on first use. Null when it failed to compile:
+    // reported once, not retried before the plugin is reloaded.
+    [[nodiscard]] const SContrastReduceProgram* contrastReduceProgram();
+
     SP<CShader>    blurShader = makeShared<CShader>();
     SBlurUniforms  blurUniforms;
 
@@ -154,8 +171,13 @@ class CShaderManager {
     bool             m_contourCompiled = false;
     bool             m_contourFailed   = false;
 
+    SContrastReduceProgram m_reduce;
+    bool                   m_reduceCompiled = false;
+    bool                   m_reduceFailed   = false;
+
     [[nodiscard]] static std::string loadShaderSource(const char* fileName);
     [[nodiscard]] static bool compileGlassProgram(SGlassProgram& program, GlassFeatureMask features);
     [[nodiscard]] bool compileBlurShader();
     [[nodiscard]] bool compileContourPrograms();
+    [[nodiscard]] bool compileContrastReduceProgram();
 };
