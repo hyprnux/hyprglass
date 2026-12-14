@@ -1,4 +1,19 @@
 
+## [v1.3.0](https://github.com/Hyprnux/hyprglass/compare/v1.2.0...v1.3.0) - 2026-12-14
+
+### Chores
+
+* package the plugin for the Hyprnux repository
+
+### Documentation
+
+* rules for the GPU cost, code review, README and commits
+
+### Features
+
+* adaptive contrast for glass surfaces
+
+
 ## [v1.2.0](https://github.com/Hyprnux/hyprglass/compare/v1.1.1...v1.2.0) - 2026-11-16
 
 ### Bug Fixes
@@ -11,6 +26,10 @@
 
 * update hyprland compatibility to v0.57.2
 * update hyprland compatibility to v0.57.1
+
+### Chores
+
+* **release:** v1.2.0 [skip ci]
 
 ### Documentation
 
