@@ -342,6 +342,7 @@ void CGlassDecoration::draw(Render::CRenderContext& ctx, PHLMONITOR monitor, flo
         m_lastSelfSample         = 0.0f;
         m_lastFocusLightStrength = 0.0f;
         m_frost.reset();
+        m_contrast.release();
 
         // Only count a skip that resolveEnabled() itself attributes to
         // skip_opaque_windows — a tag or global-disable skip doesn't have a
@@ -597,6 +598,7 @@ void CGlassDecoration::renderPass(Render::CRenderContext& ctx, PHLMONITOR monito
             GlassRenderer::blurBackground(ctx, m_sampleFramebuffer, blurRadius, blurIterations, source);
 
             m_frost.sampleChanged();
+            m_contrast.sampleChanged();
 
             m_hasCachedSample       = true;
             m_cachedFromSnapshot    = xray;
@@ -623,6 +625,14 @@ void CGlassDecoration::renderPass(Render::CRenderContext& ctx, PHLMONITOR monito
             return;
         }
     }
+
+    // the gain over the glass (adaptive_mode); in the default "pixel" mode nothing is measured
+    const float            logicalScale = monitorScale > 0.0f ? monitorScale : 1.0f;
+    const Vector2D         logicalSize(windowBox.w / logicalScale, windowBox.h / logicalScale);
+    const auto             gain = m_contrast.drive(resolveContext, monitorId, m_sampleFramebuffer, m_sampleMap, source, logicalSize);
+    // stops once the measure is in and the gain settled
+    if (gain.needsFrame)
+        damageGlassBox(window);
 
     // Frost: blurred further where windows lie behind, clear over the wallpaper. X-ray
     // shows no window behind the glass, and a fullscreen window has nothing behind it.
@@ -674,7 +684,7 @@ void CGlassDecoration::renderPass(Render::CRenderContext& ctx, PHLMONITOR monito
                                      windowBox, glassAlpha,
                                      std::array<float, 4>{cornerRadius, cornerRadius, cornerRadius, cornerRadius},
                                      roundingPower, m_sampleMap, resolveContext, nullptr, focusLight,
-                                     frostInput.copy ? &frostInput : nullptr);
+                                     frostInput.copy ? &frostInput : nullptr, gain.alpha, &gain.map);
 }
 
 eDecorationType CGlassDecoration::getDecorationType() {

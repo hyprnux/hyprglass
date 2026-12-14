@@ -111,6 +111,10 @@ CGlassLayerSurface::~CGlassLayerSurface() {
 
 bool CGlassLayerSurface::resolveThemeIsDark() const {
     try {
+        // the namespace's own theme (a popup's first), else default_theme
+        if (const auto theme = settingsChain().first(&SSurfaceGlassSettings::themeDark))
+            return *theme;
+
         const auto& config = g_pGlobalState->config;
         const auto theme = readStringConfig(config.defaultTheme);
         if (!theme.empty())
@@ -307,6 +311,17 @@ void CGlassLayerSurface::damageIfMoved() {
         // keep frames flowing so the forced per-frame resample actually runs
         damageSampleRegion();
     }
+}
+
+void CGlassLayerSurface::damageGain() {
+    const auto glassBox = globalBox();
+    if (!glassBox)
+        return;
+
+    auto box = *glassBox;
+    box.noNegativeSize();
+    if (box.w > 0.0 && box.h > 0.0 && std::isfinite(box.x) && std::isfinite(box.y) && std::isfinite(box.w) && std::isfinite(box.h))
+        g_pHyprRenderer->damageBox(box);
 }
 
 void CGlassLayerSurface::damageSampleRegion() {
@@ -510,6 +525,8 @@ void CGlassLayerSurface::sampleAndRedirect(Render::CRenderContext& ctx, PHLMONIT
 
         GlassRenderer::blurBackground(ctx, m_sampleFramebuffer, blurRadius, blurIterations, source);
 
+        m_contrast.sampleChanged();
+
         m_hasCachedSample      = true;
         m_cachedFromSnapshot   = xray;
         m_lastSceneGeneration  = currentGeneration;
@@ -517,6 +534,25 @@ void CGlassLayerSurface::sampleAndRedirect(Render::CRenderContext& ctx, PHLMONIT
     } else {
         // background unchanged, reuse cached blur — skip 7 GPU operations
         Diagnostics::recordLayerCacheHit(monitorId);
+    }
+
+    // The gain: measured over the box the sample was taken from, the blur region in region mode, else the
+    // layer box (a mask that follows the content is not measured). Before the redirect: the caller's
+    // framebuffer is still bound.
+    m_gainAlpha.reset();
+    m_gainMap = {};
+    {
+        const std::string     preset         = resolvePresetName();
+        const SResolveContext resolveContext = {preset, resolveThemeIsDark(), g_pGlobalState->config, g_pGlobalState->customPresets};
+        const CBox&           measured       = regionSampleBox ? *regionSampleBox : *layerBox;
+        const float           logicalScale   = monitor->m_scale > 0.0f ? monitor->m_scale : 1.0f;
+        const auto            gain           = m_contrast.drive(resolveContext, monitorId, m_sampleFramebuffer, m_sampleMap, source,
+                                                                Vector2D(measured.w / logicalScale, measured.h / logicalScale));
+        m_gainAlpha                          = gain.alpha;
+        m_gainMap                            = gain.map;
+        // stops once the measure is in and the gain settled
+        if (gain.needsFrame)
+            damageGain();
     }
 
     // Redirect surface rendering to a temp FBO cleared to transparent.
@@ -819,6 +855,12 @@ void CGlassLayerSurface::compositeAndRestore(Render::CRenderContext& ctx, PHLMON
         maskInfo.sampleUVScale  = Vector2D(sampleBox.w / box.w, sampleBox.h / box.h);
     }
 
+    // the map covers the sample's box, which is the whole layer outside region mode
+    if (m_gainMap.texture != 0 && m_cachedRegionSampleBox && maskInfo.sampleUVScale.x > 0.0 && maskInfo.sampleUVScale.y > 0.0) {
+        m_gainMap.uvScale  = Vector2D(1.0 / maskInfo.sampleUVScale.x, 1.0 / maskInfo.sampleUVScale.y);
+        m_gainMap.uvOffset = Vector2D(-maskInfo.sampleUVOffset.x / maskInfo.sampleUVScale.x, -maskInfo.sampleUVOffset.y / maskInfo.sampleUVScale.y);
+    }
+
     // The glass shader composites both the glass effect and the surface content
     // in a single pass: glass behind, surface on top, using the temp FBO alpha.
     GlassRenderer::applyGlassEffect(ctx,
@@ -826,5 +868,5 @@ void CGlassLayerSurface::compositeAndRestore(Render::CRenderContext& ctx, PHLMON
                                      box, alpha,
                                      std::array<float, 4>{cornerRadius, cornerRadius, cornerRadius, cornerRadius},
                                      roundingPower, m_sampleMap, resolveContext,
-                                     &maskInfo);
+                                     &maskInfo, 0.0f, nullptr, m_gainAlpha, &m_gainMap);
 }

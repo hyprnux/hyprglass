@@ -196,6 +196,15 @@ Settings resolve through: **preset chain** (theme variant, shared, inherited) th
 | `focus_light_color` | color | `0xffffff00` | — | — | Color of the focus light; alpha sets how much it replaces white (0xRRGGBBAA) |
 | `frost` | float | `0.0` | — | — | The glass blurs further where other windows are behind it and stays clear over the wallpaper, `0` off. See [Frost](#frost) (0.0-1.0). Windows only |
 | `frost_blur` | float | `3.0` | — | — | Extra blur of the frost, in `blur_strength` units on top of it. Needs `frost` (0.5-3, at most 10: past about 3 the blur stops getting wider) |
+| `adaptive_mode` | string | `"pixel"` | — | — | `"pixel"`, `"uniform"` or `"local"`: how the glass keeps text readable. See [Text contrast](#text-contrast) |
+| `adaptive_contrast` | float | `0.0` | — | — | Contrast ratio the text must reach over the glass, `0` off (0-21) |
+| `adaptive_spread` | float | `200.0` | — | — | With `"local"`: how far the layer fades around a bright or dark area, in px (16-2000) |
+| `adaptive_floor` | float | `0.0` | — | — | Least `adaptive_color` laid over the glass (0.0-1.0) |
+| `adaptive_ceiling` | float | `0.9` | — | — | Most `adaptive_color` laid over the glass (0.0-1.0) |
+| `text_color` | color | — | `0xf5f5faff` | `0x0f0f17ff` | Color of the text on the glass (0xRRGGBBAA) |
+| `adaptive_color` | color | — | `0x0f0f17ff` | `0xf5f5faff` | Color laid over the glass: that of the surface the text is read on (0xRRGGBBAA) |
+| `accent_color` | color | — | — | — | Color `adaptive_color` is mixed toward (0xRRGGBBAA) |
+| `accent_mix` | float | `0.0` | — | — | How far `adaptive_color` moves toward `accent_color` (0.0-1.0) |
 | `brightness` | float | — | `0.82` | `1.12` | Brightness multiplier |
 | `contrast` | float | — | `0.90` | `0.92` | Contrast around midpoint |
 | `saturation` | float | — | `0.80` | `0.85` | Desaturation (0 = grayscale, 1 = full) |
@@ -208,7 +217,7 @@ Settings resolve through: **preset chain** (theme variant, shared, inherited) th
 
 A negative value means "not set": the next level applies. For an angle, write `270`, not `-90`.
 
-Ranges in parentheses are the usual span, not limits: only `blur_iterations`, `self_sample`, `focus_light`, `frost`, `fresnel_reflection`, `edge_thickness_px` (at most half the smaller side) and `edge_height` (at most 500) are clamped, and the built-in presets go past some of them (`glass` uses `refraction_strength = 8.0`).
+Ranges in parentheses are the usual span, not limits: only `blur_iterations`, `self_sample`, `focus_light`, `frost`, `adaptive_contrast` (0-21), `adaptive_spread` (16-2000), `adaptive_floor`, `adaptive_ceiling` and `accent_mix` (0-1), `fresnel_reflection`, `edge_thickness_px` (at most half the smaller side) and `edge_height` (at most 500) are clamped, and the built-in presets go past some of them (`glass` uses `refraction_strength = 8.0`).
 
 #### Self sampling
 
@@ -361,6 +370,21 @@ hg.preset("terminal", { inherits = "clear", frost = 1.0 })
 
 **Cost:** none while `frost` is `0`, and none while the glass is clear over the wallpaper. While it is frosted, a little extra GPU work and a few MB of memory per glass window (freed once it is clear again), plus a few redrawn frames while it fades.
 
+#### Text contrast
+
+The glass gets a readability tint only where and when its text needs it: it stays as the style sets it over a dark wallpaper, and a layer comes over it when a window slides over something bright. `adaptive_contrast` sets how readable the text must be.
+
+```lua
+hg.preset("terminal", { inherits = "clear", adaptive_mode = "uniform", adaptive_contrast = 4.5 })
+hg.preset("accented", { inherits = "clear", adaptive_mode = "uniform", adaptive_contrast = 4.5, accent_color = 0x3584e4ff, accent_mix = 0.15 })
+```
+
+- `adaptive_mode`: `"pixel"` (default) adjusts each pixel, `"uniform"` one tint for the whole surface, `"local"` a tint per region
+- `adaptive_contrast`: the target, `4.5` is the usual value for body text, `0` off
+- `accent_color` and `accent_mix`: tint the layer toward an accent
+
+Every option and the details: [docs/adaptive-contrast.md](docs/adaptive-contrast.md).
+
 ### Layer surfaces
 
 The glass effect can be applied to layer surfaces (bars, docks, widgets). **Disabled by default.**
@@ -401,7 +425,7 @@ hg.layer("quickshell:card", { shape = { inset = { 24, 0, 24, 0 }, radius = 16 } 
 
 **Popups:** `popups = { enabled = true }` also puts glass behind a glassed layer's popups, the menus and tooltips a dock or bar opens. Each popup gets its own glass, placed by `mask_mode` like a layer: a popup that requests blur gets glass exactly there, the others where their content is visible.
 
-- The `popups` table takes `enabled`, `preset`, `mask_mode`, `mask_threshold` and `mask_feather`; `hg.layer` also takes `shape`, applied to each popup's box and never taken from the layer
+- The `popups` table takes `enabled`, `preset`, `theme`, `mask_mode`, `mask_threshold` and `mask_feather`; `hg.layer` also takes `shape`, applied to each popup's box and never taken from the layer
 - An unset value takes the first one set in: `hg.layer(ns, { popups })`, `layers.popups`, `hg.layer(ns)`, `layers`
 - With `manage_blur` on, the glass replaces the `blur_popups` layer rule; with it off, a popup that rule blurs keeps Hyprland's blur and gets no glass
 - A closing popup fades out without glass
@@ -420,6 +444,7 @@ hg.layer("dock", { mask_feather = 0.45, popups = { mask_mode = "contour", mask_t
 hg.layer("waybar", { preset = "subtle", popups = { preset = "clear", shape = { inset = 8, radius = 10 } } })  -- trims GTK's 8 px menu shadow
 hg.layer("quickshell:bar", { mask_mode = "region", popups = { mask_mode = "alpha" } })                      -- the bar requests blur, its menus do not
 hg.layer("debug-panel", { popups = { enabled = false } })                                                   -- glass on the panel, not on its menus
+hg.layer("waybar", { theme = "light" })                                                                          -- this bar follows the light theme, whatever default_theme says
 ```
 
 ```lua
@@ -451,12 +476,13 @@ hg.layer("debug-panel", { exclude = true })
 | Field | Type | Description |
 |---|---|---|
 | `preset` | string | Preset override for this layer |
+| `theme` | string | `"dark"` or `"light"`: the theme this layer uses, for its colors and `text_color`. `""` (default) = `default_theme`. Its popups follow it unless their own `popups` table sets one |
 | `mask_threshold` | float | Per-layer override of `layers.mask_threshold` |
 | `live_resample` | bool | Per-layer override of `layers.live_resample` |
 | `mask_mode` | string | `"auto"`, `"region"`, `"alpha"` or `"contour"`. Per-layer override of `layers.mask_mode` |
 | `mask_feather` | float | Per-layer override of `layers.mask_feather` |
 | `shape` | table | Fixed glass shape: `{ inset = px or { top, right, bottom, left }, radius = px }`, both optional (`0`); `radius = -1` = pill |
-| `popups` | table | `{ enabled, preset, mask_mode, mask_threshold, mask_feather, shape }` for this layer's popups, see [Popups](#layer-surfaces) |
+| `popups` | table | `{ enabled, preset, theme, mask_mode, mask_threshold, mask_feather, shape }` for this layer's popups, see [Popups](#layer-surfaces) |
 | `exclude` | bool | Blacklist this namespace instead of whitelisting it |
 
 To tune one layer while every other layer keeps glass, whitelist them all with `hg.layer("*")`. It takes no settings: those for every layer go in the `layers` table of `hg.config`. `exclude` still wins over `"*"`.
@@ -680,48 +706,13 @@ Plugin hyprglass by Hyprnux:
 
 ## Performance diagnostics
 
-Options of the `debug` table in `hg.config`.
-
-| Option | Type | Default | Description |
-|---|---|---|---|
-| `mode` | string | `off` | `off`, `hints_only` (render pass hints only, no GL work — isolates render-pass cost), or `gl_work_only` (runs the GL pipeline but drops the live-blur hint — isolates pipeline cost from render-pass damage-expansion cost). For A/B GPU measurement; leave `off` for normal use. |
-| `timers` | bool | `false` | Time each pipeline stage on the GPU (`GL_EXT_disjoint_timer_query`) and report per-stage averages in `hyprctl hyprglass stats`. No effect if the driver doesn't support the extension. |
-
-```lua
-hg.config({ debug = { timers = true } })
-```
+`hyprctl hyprglass stats` shows per-monitor counters and, with `debug = { timers = true }`, the GPU time of each stage. `hyprctl hyprglass items` lists the live subsurface glass items.
 
 ```bash
-hyprctl hyprglass stats          # per-monitor counters and (if enabled) stage timers
-hyprctl hyprglass stats reset    # zero every counter and accumulated timer
-hyprctl -j hyprglass stats       # same, as JSON
+hyprctl hyprglass stats
 ```
 
-```
-hyprglass stats
-  stage timers: off (hg.config({ debug = { timers = true } }))
-
-  monitor        frames  win_draws  opaque_skip  win_hit  win_miss  win_defer  win_disc  layer_draws  layer_hit  layer_miss  layer_defer  sub_draws  sub_hit  sub_miss  sub_defer  xray_copy  xray_defer  xray_evict  blur_pass  sampled_mpx  glass_mpx  frost_build  contour_build
-  eDP-1            7212       3401         5122     3120       240         41         0         1560       1420          92            3        410      380        22          8          0           0           0       5520        41.30      18.77            0              0
-  eDP-1          per frame: 0.47 win draws, 0.22 layer draws, 0.06 sub draws, 0.77 blur passes, 0.006 sampled mpx, 0.003 glass mpx
-```
-
-`hyprctl hyprglass items` lists every live subsurface glass item (`hyprglass_item_v1` protocol), its resolved preset and the box/radii it last drew with:
-
-```bash
-hyprctl hyprglass items
-hyprctl -j hyprglass items       # same, as JSON
-```
-
-```
-hyprglass items
-  subsurfaces:enabled: on   hyprglass_item_v1 protocol: active
-
-  window                         monitor    shape     preset (requested -> resolved)
-  0x55f2a1b2c3d4 (kitty)         eDP-1      explicit  hx-frosted-menu (unknown) -> default
-      hint rect: 12.0,8.0 240.0x32.0px  radii 8.0,8.0,8.0,8.0 (logical px)
-      last drawn: box 620.0,140.0 480.0x64.0px  radii 16.0,16.0,16.0,16.0  roundingPower 2.00 (physical px)
-```
+Options, counters and examples: [docs/diagnostics.md](docs/diagnostics.md).
 
 ## Notes
 
@@ -784,6 +775,8 @@ systemctl --user revert wayland-wm@.service
 ```
 
 ## Contributing
+
+Rules for the README, commits and pull requests: [CONTRIBUTING.md](CONTRIBUTING.md).
 
 | Branch | Builds against | Target it for |
 |---|---|---|
