@@ -29,13 +29,13 @@
       ];
       forEachSystem = nixpkgs.lib.genAttrs systems;
 
-      baseVersion = "1.2.0";
+      baseVersion = "1.3.0";
       version =
         if (self ? shortRev) then
-          "${baseVersion}+unstable-${self.shortRev}"
+          "${baseVersion}+unstable-git-${self.shortRev}"
 
         else if (self ? dirtyShortRev) then
-          "${baseVersion}+unstable-${self.dirtyShortRev}"
+          "${baseVersion}+unstable-git${self.dirtyShortRev}"
 
         else
           baseVersion;
@@ -60,16 +60,6 @@
 
             else
               pkgs.hyprland;
-
-          version =
-            if (self ? shortRev) then
-              "git-${self.shortRev}"
-
-            else if (self ? dirtyShortRev) then
-              "git-${self.dirtyShortRev}"
-
-            else
-              "1.2.0";
 
         in
         {
