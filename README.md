@@ -776,6 +776,8 @@ systemctl --user revert wayland-wm@.service
 
 ## Contributing
 
+Rules for the README, commits and pull requests: [CONTRIBUTING.md](CONTRIBUTING.md).
+
 | Branch | Builds against | Target it for |
 |---|---|---|
 | `hyprland-X.Y` (newest, e.g. `hyprland-0.57`) | the Hyprland X.Y release | fixes and features; releases are cut from it |
