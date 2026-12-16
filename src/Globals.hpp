@@ -6,7 +6,7 @@
 #include "PluginConfig.hpp"
 #include "ShaderManager.hpp"
 
-#include <hyprland/src/managers/eventLoop/EventLoopManager.hpp>
+#include <hyprland/src/eventLoop/EventLoopManager.hpp>
 #include <hyprland/src/plugins/PluginAPI.hpp>
 #include <hyprland/src/protocols/core/Compositor.hpp>
 #include <hyprland/src/render/Framebuffer.hpp>
@@ -183,11 +183,11 @@ struct SGlobalState {
     } dedupe;
 
     // Pending re-enable of Hyprland shadows after a config reload (see main.cpp)
-    UP<SEventLoopDoLaterLock> shadowFixLock;
+    UP<EventLoop::SEventLoopDoLaterLock> shadowFixLock;
     // One timer for every resample the live_resample_fps limit deferred (see
     // BackgroundDamageObserver). Hyprland's timer list holds its own reference,
     // so it must be removed from it, not just dropped, before the plugin unloads.
-    SP<CEventLoopTimer> deferredResampleTimer;
+    SP<EventLoop::CEventLoopTimer> deferredResampleTimer;
     // X-ray: per-monitor copy of the frame as it stood before any window was
     // drawn, kept by CGlassSnapshotElement (see GlassSnapshotElement.hpp).
     struct SBackgroundSnapshot {
@@ -215,7 +215,7 @@ struct SGlobalState {
     std::string_view versionCheck = "unknown";
 };
 
-using Render::GL::g_pHyprOpenGL;
+using Render::GL::gl;
 
 inline HANDLE                        PHANDLE = nullptr;
 inline std::unique_ptr<SGlobalState> g_pGlobalState;

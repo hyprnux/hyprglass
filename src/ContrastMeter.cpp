@@ -122,7 +122,7 @@ bool CContrastMeter::reduceAndRequest(MONITORID monitor, const SP<Render::IFrame
 
     // Allocation re-binds the renderer's own framebuffer and viewport; everything below binds its own.
     if (!m_target)
-        m_target = g_pHyprRenderer->createFB("hyprglass-contrast");
+        m_target = Render::renderer()->createFB("hyprglass-contrast");
     if (m_target->m_size.x != MAP_MAX_AXIS || m_target->m_size.y != MAP_MAX_AXIS)
         m_target->alloc(MAP_MAX_AXIS, MAP_MAX_AXIS);
     if (!m_target->isAllocated() || !m_target->getTexture()) {
@@ -139,28 +139,28 @@ bool CContrastMeter::reduceAndRequest(MONITORID monitor, const SP<Render::IFrame
 
     // The pass overwrites its whole target: a leaked scissor or stencil would leave cells
     // unwritten, blending would mix in what the target held before.
-    g_pHyprOpenGL->setCapStatus(GL_SCISSOR_TEST, false);
+    Render::GL::gl()->setCapStatus(GL_SCISSOR_TEST, false);
     if (glIsEnabled(GL_SCISSOR_TEST)) {
         glDisable(GL_SCISSOR_TEST);
         Diagnostics::recordStateDesync("scissor on before the contrast pass");
     }
-    g_pHyprOpenGL->setCapStatus(GL_STENCIL_TEST, false);
+    Render::GL::gl()->setCapStatus(GL_STENCIL_TEST, false);
     if (glIsEnabled(GL_STENCIL_TEST)) {
         glDisable(GL_STENCIL_TEST);
         Diagnostics::recordStateDesync("stencil on before the contrast pass");
     }
-    g_pHyprRenderer->blend(false);
-    g_pHyprOpenGL->setViewport(0, 0, grid.nx, grid.ny);
-    g_pHyprOpenGL->setActiveTexture(GL_TEXTURE0);
+    Render::renderer()->blend(false);
+    Render::GL::gl()->setViewport(0, 0, grid.nx, grid.ny);
+    Render::GL::gl()->setActiveTexture(GL_TEXTURE0);
 
-    auto shader = g_pHyprOpenGL->useShader(program->shader);
+    auto shader = Render::GL::gl()->useShader(program->shader);
     shader->setUniformMatrix3fv(SHADER_PROJ, 1, GL_FALSE, FULLSCREEN_PROJECTION);
     glUniform1i(program->tex, 0);
     glUniform2f(program->cells, static_cast<float>(grid.nx), static_cast<float>(grid.ny));
     glUniform2f(program->boxUVOffset, static_cast<float>(map.uvOffset.x), static_cast<float>(map.uvOffset.y));
     glUniform2f(program->boxUVScale, static_cast<float>(map.uvScale.x), static_cast<float>(map.uvScale.y));
     glBindVertexArray(shader->getUniformLocation(SHADER_SHADER_VAO));
-    g_pHyprOpenGL->bindFramebuffer(GL_FRAMEBUFFER, framebufferId(m_target));
+    Render::GL::gl()->bindFramebuffer(GL_FRAMEBUFFER, framebufferId(m_target));
     sample->getTexture()->bind();
     glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
 
@@ -175,10 +175,10 @@ bool CContrastMeter::reduceAndRequest(MONITORID monitor, const SP<Render::IFrame
 
     // Hand back the state blurBackground() hands back: Hyprland's blending at every element
     // boundary, the caller's framebuffer and the viewport of its own size.
-    g_pHyprRenderer->blend(true);
-    g_pHyprOpenGL->bindFramebuffer(GL_FRAMEBUFFER, framebufferId(caller));
+    Render::renderer()->blend(true);
+    Render::GL::gl()->bindFramebuffer(GL_FRAMEBUFFER, framebufferId(caller));
     glBindVertexArray(0);
-    g_pHyprOpenGL->setViewport(0, 0, static_cast<int>(caller->m_size.x), static_cast<int>(caller->m_size.y));
+    Render::GL::gl()->setViewport(0, 0, static_cast<int>(caller->m_size.x), static_cast<int>(caller->m_size.y));
 
     m_reqGrid  = grid;
     m_reqLocal = local;
@@ -397,7 +397,7 @@ void CContrastMeter::uploadMap() {
     }
 
     // its own unit: the glass pass binds the map there, and unit 0 keeps what it had
-    g_pHyprOpenGL->setActiveTexture(GL_TEXTURE0 + GlassRenderer::ADAPTIVE_MAP_TEXTURE_UNIT);
+    Render::GL::gl()->setActiveTexture(GL_TEXTURE0 + GlassRenderer::ADAPTIVE_MAP_TEXTURE_UNIT);
     if (m_mapTex == 0) {
         glGenTextures(1, &m_mapTex);
         glBindTexture(GL_TEXTURE_2D, m_mapTex);
@@ -415,7 +415,7 @@ void CContrastMeter::uploadMap() {
     } else {
         glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, grid.nx, grid.ny, GL_RGBA, GL_UNSIGNED_BYTE, bytes.data());
     }
-    g_pHyprOpenGL->setActiveTexture(GL_TEXTURE0);
+    Render::GL::gl()->setActiveTexture(GL_TEXTURE0);
 }
 
 } // namespace SurfaceContrast

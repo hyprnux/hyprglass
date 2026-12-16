@@ -34,7 +34,7 @@ SVerdict checkCompatibility(HANDLE handle) {
 }
 
 std::optional<std::string> otherActiveCopyPath() {
-    for (const auto* plugin : g_pPluginSystem->getAllPlugins()) {
+    for (const auto* plugin : Plugins::system()->getAllPlugins()) {
         // The copy being initialised has no name yet; a same-handle entry is
         // this file loaded through another path (symlink, hardlink).
         if (plugin->m_name != PLUGIN_NAME)
