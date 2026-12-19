@@ -11,7 +11,7 @@
 #include <algorithm>
 #include <cmath>
 #include <GLES3/gl32.h>
-#include <hyprland/src/managers/SessionLockManager.hpp>
+#include <hyprland/src/sessionLock/SessionLockManager.hpp>
 #include <hyprland/src/protocols/LayerShell.hpp>
 #include <hyprland/src/render/OpenGL.hpp>
 #include <hyprland/src/render/Renderer.hpp>
@@ -100,13 +100,13 @@ bool CGlassLayerSurface::ownsContentSurface(const SP<CWLSurfaceResource>& surfac
 CGlassLayerSurface::~CGlassLayerSurface() {
     // Damage the area where glass was last drawn so the compositor
     // re-renders it without the glass effect (prevents ghost artifacts).
-    if (g_pHyprRenderer && m_lastSize.x > 0 && m_lastSize.y > 0 &&
+    if (Render::renderer() && m_lastSize.x > 0 && m_lastSize.y > 0 &&
         std::isfinite(m_lastPosition.x) && std::isfinite(m_lastPosition.y) &&
         std::isfinite(m_lastSize.x) && std::isfinite(m_lastSize.y)) {
         auto box = CBox{m_lastPosition, m_lastSize};
         box.expand(GlassRenderer::SAMPLE_PADDING_PX).noNegativeSize();
         if (box.w > 0.0 && box.h > 0.0)
-            g_pHyprRenderer->damageBox(box);
+            Render::renderer()->damageBox(box);
     }
 }
 
@@ -142,7 +142,7 @@ bool CGlassLayerSurface::resolveXray() const {
 
     // The lockscreen pass renders layers with no snapshot copy before them, so a
     // resample there would defer every frame until unlock.
-    if (g_pSessionLockManager && g_pSessionLockManager->isSessionLocked())
+    if (SessionLock::mgr() && SessionLock::mgr()->isSessionLocked())
         return false;
 
     const bool            isDark = resolveThemeIsDark();
@@ -322,7 +322,7 @@ void CGlassLayerSurface::damageGain() {
     auto box = *glassBox;
     box.noNegativeSize();
     if (box.w > 0.0 && box.h > 0.0 && std::isfinite(box.x) && std::isfinite(box.y) && std::isfinite(box.w) && std::isfinite(box.h))
-        g_pHyprRenderer->damageBox(box);
+        Render::renderer()->damageBox(box);
 }
 
 void CGlassLayerSurface::damageSampleRegion() {
@@ -337,7 +337,7 @@ void CGlassLayerSurface::damageSampleRegion() {
     box.expand(GlassRenderer::SAMPLE_PADDING_PX / scale).noNegativeSize();
     if (box.w > 0.0 && box.h > 0.0 &&
         std::isfinite(box.x) && std::isfinite(box.y) && std::isfinite(box.w) && std::isfinite(box.h))
-        g_pHyprRenderer->damageBox(box);
+        Render::renderer()->damageBox(box);
 }
 
 void CGlassLayerSurface::markBackgroundDirty() {
@@ -571,7 +571,7 @@ void CGlassLayerSurface::sampleAndRedirect(Render::CRenderContext& ctx, PHLMONIT
 
     auto& tempTarget = tempFramebuffer(monitor);
     if (!tempTarget)
-        tempTarget = g_pHyprRenderer->createFB(m_target == ETarget::POPUP ? "hyprglass-shared-temp" : "hyprglass-layer-temp");
+        tempTarget = Render::renderer()->createFB(m_target == ETarget::POPUP ? "hyprglass-shared-temp" : "hyprglass-layer-temp");
 
     if (tempTarget->m_size.x != monitorWidth || tempTarget->m_size.y != monitorHeight || tempTarget->m_drmFormat != tempFormat)
         tempTarget->alloc(monitorWidth, monitorHeight, tempFormat);
@@ -579,7 +579,7 @@ void CGlassLayerSurface::sampleAndRedirect(Render::CRenderContext& ctx, PHLMONIT
     m_savedCurrentFB = source;
 
     ctx.m_data.currentFB = tempTarget;
-    g_pHyprOpenGL->bindFramebuffer(GL_FRAMEBUFFER, dynamic_cast<Render::GL::CGLFramebuffer*>(tempTarget.get())->getFBID());
+    Render::GL::gl()->bindFramebuffer(GL_FRAMEBUFFER, dynamic_cast<Render::GL::CGLFramebuffer*>(tempTarget.get())->getFBID());
 
     // Unpadded: the composite quad only ever reads the layer box (never
     // padded), so the SAMPLE_PADDING_PX-expanded part of a padded clear is never
@@ -590,10 +590,10 @@ void CGlassLayerSurface::sampleAndRedirect(Render::CRenderContext& ctx, PHLMONIT
 
     if (std::isfinite(clearBox.x) && std::isfinite(clearBox.y) && std::isfinite(clearBox.w) && std::isfinite(clearBox.h) &&
         clearBox.w > 0.0 && clearBox.h > 0.0) {
-        g_pHyprOpenGL->scissor(ctx, clearBox, false);
+        Render::GL::gl()->scissor(ctx, clearBox, false);
         glClearColor(0.0f, 0.0f, 0.0f, 0.0f);
         glClear(GL_COLOR_BUFFER_BIT);
-        g_pHyprOpenGL->scissor(ctx, nullptr);
+        Render::GL::gl()->scissor(ctx, nullptr);
     }
 
     m_redirectedThisFrame = true;
@@ -710,7 +710,7 @@ void CGlassLayerSurface::compositeAndRestore(Render::CRenderContext& ctx, PHLMON
     // Restore the original currentFB before compositing
     if (m_savedCurrentFB) {
         ctx.m_data.currentFB = m_savedCurrentFB;
-        g_pHyprOpenGL->bindFramebuffer(GL_FRAMEBUFFER, dynamic_cast<Render::GL::CGLFramebuffer*>(m_savedCurrentFB.get())->getFBID());
+        Render::GL::gl()->bindFramebuffer(GL_FRAMEBUFFER, dynamic_cast<Render::GL::CGLFramebuffer*>(m_savedCurrentFB.get())->getFBID());
         m_savedCurrentFB.reset();
     }
 
