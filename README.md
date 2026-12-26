@@ -551,7 +551,7 @@ Options of the `windows` table in `hg.config`.
 |---|---|---|---|
 | `background_cache` | bool | `true` | Reuse a window's last sampled+blurred background instead of re-sampling it every frame. Set to `false` to always re-sample (pre-cache behavior). |
 | `live_resample` | bool | `true` | Re-render window glass when content behind it changes (e.g. a playing video, another window). GPU cost scales with background activity; static scenes stay free |
-| `live_resample_fps` | int | `30` | Max background-dirty marks per second for windows. `0` = uncapped |
+| `live_resample_fps` | int | `30` | Max background-dirty marks per second for windows; glass over other glass may take extra ones to follow it. `0` = uncapped |
 
 ```lua
 hg.config({ windows = { live_resample = true, live_resample_fps = 60 } })

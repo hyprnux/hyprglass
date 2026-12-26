@@ -12,6 +12,7 @@
 #include "WorkspaceAnimation.hpp"
 
 #include <algorithm>
+#include <utility>
 #include <GLES3/gl32.h>
 #include <hyprland/src/desktop/view/window/Window.hpp>
 #include <hyprland/src/desktop/view/window/WindowPresentation.hpp>
@@ -314,6 +315,15 @@ void CGlassDecoration::foldRenderFingerprint(Render::CRenderContext& ctx, const 
     Hash::hashCombine(fingerprint.runningHash, window.get(), window->positionAnimation()->value(),
                        window->sizeAnimation()->value(), alpha, fullscreenMode, workspaceRenderOffset);
 
+    // dim eases with no commit, and glass stacked above holds it in its sample
+    if (const float dim = window->presentation().dimPercent(); dim != std::exchange(m_foldedDim, dim)) {
+        for (const auto& reached : State::monitorState()->monitors()) {
+            if (WindowGeometry::glassReaches(window, reached))
+                g_pGlobalState->bumpDimGeneration(reached);
+        }
+        BackgroundDamageObserver::markGlassAbove(window, {});
+    }
+
     // The fade itself is not folded, only its start and its end: glass
     // stacked above resamples the settled light, not every fade step.
     m_focusLightFadingAtDraw = m_lastFocusLightStrength > 0.0f && focusLightFading(std::chrono::steady_clock::now());
@@ -366,6 +376,7 @@ void CGlassDecoration::draw(Render::CRenderContext& ctx, PHLMONITOR monitor, flo
     // only the shadow reaches this monitor: its glass would be drawn entirely off screen
     if (window && monitor && WindowGeometry::glassReaches(window, monitor)) {
         const bool xray = resolveXray();
+        m_lastXray      = xray;
         if (xray)
             requestXraySnapshot(monitor);
 
@@ -421,6 +432,10 @@ void CGlassDecoration::releaseForGlassOff(const PHLWINDOW& window) {
     }
 }
 
+bool CGlassDecoration::samplesWindows() const {
+    return !m_lastXray || std::ranges::any_of(m_monitorGlass, [](const auto& entry) { return !entry.second.fromSnapshot; });
+}
+
 void CGlassDecoration::markBackgroundDirty() {
     // Every cache already waits for a sample, and the damage asked then is on its way. A
     // window never drawn has none, and samples on its first frame anyway.
@@ -433,11 +448,26 @@ void CGlassDecoration::markBackgroundDirty() {
     if (fps > 0) {
         const auto interval = std::chrono::nanoseconds(1'000'000'000 / fps);
         if (now - m_lastDirtyMark < interval) {
+            if (!m_heldBackSince)
+                m_heldBackSince = now;
             m_deferredResampleAt = m_lastDirtyMark + interval;
             BackgroundDamageObserver::deferResample(*m_deferredResampleAt);
             return;
         }
     }
+    applyDirtyMark(now);
+}
+
+void CGlassDecoration::resampleAfterGlassBelow() {
+    // a deadline already past has no timer coming (observer switched off): it covers nothing
+    const auto now = std::chrono::steady_clock::now();
+    if (m_deferredResampleAt && *m_deferredResampleAt > now)
+        return;
+    if (!std::ranges::all_of(m_monitorGlass, [](const auto& entry) { return entry.second.dirty; }))
+        applyDirtyMark(now);
+}
+
+void CGlassDecoration::applyDirtyMark(std::chrono::steady_clock::time_point now) {
     m_deferredResampleAt.reset();
     m_lastDirtyMark = now;
 
@@ -446,6 +476,10 @@ void CGlassDecoration::markBackgroundDirty() {
     // damage the full sample region: outside the committed area the framebuffer
     // still holds our previous glass output, which must not be re-sampled
     damageEntire();
+
+    // glass above that sampled while this change waited holds our old glass, and no commit says so
+    if (const auto since = std::exchange(m_heldBackSince, std::nullopt))
+        BackgroundDamageObserver::markGlassAbove(m_window.lock(), *since);
 }
 
 void CGlassDecoration::flushDeferredResample(std::chrono::steady_clock::time_point now) {
@@ -653,6 +687,7 @@ void CGlassDecoration::renderPass(Render::CRenderContext& ctx, PHLMONITOR monito
             glass.fromSnapshot    = xray;
             glass.sceneGeneration = g_pGlobalState->getSceneGeneration(monitor);
             glass.dirty           = false;
+            m_lastSampleAt        = std::chrono::steady_clock::now();
             Diagnostics::recordWindowCacheMiss(monitorId);
         } else if (glass.hasSample && (!xray || glass.fromSnapshot)) {
             // Not enough of the padded box is damaged yet to safely re-sample

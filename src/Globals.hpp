@@ -122,6 +122,19 @@ struct SGlobalState {
             sceneGeneration[mon->m_id]++;
     }
 
+    // Window dim eases with no commit. Layer and item glass follow it through this; window
+    // glass is marked one by one, only where it holds the dimming window.
+    std::unordered_map<MONITORID, uint64_t> dimGeneration;
+
+    void bumpDimGeneration(const PHLMONITOR& mon) {
+        if (mon)
+            dimGeneration[mon->m_id]++;
+    }
+    uint64_t getLayerSceneGeneration(const PHLMONITOR& mon) const {
+        const auto it = mon ? dimGeneration.find(mon->m_id) : dimGeneration.end();
+        return getSceneGeneration(mon) + (it != dimGeneration.end() ? it->second : 0);
+    }
+
     // Render-order fingerprint: a per-monitor running hash folded from the
     // monitor's fade-outs and every glass-eligible window's identity/geometry/alpha
     // in z-order, compared frame to frame to catch stacking/membership changes

@@ -344,6 +344,16 @@ void CGlassLayerSurface::damageSampleRegion() {
         monitor->addDamage(box.translate(-monitor->m_position).scale(monitor->m_scale).round());
 }
 
+bool CGlassLayerSurface::canSample(DrawOrder::EPlane plane) const {
+    const auto layerSurface = m_layerSurface.lock();
+    if (!layerSurface)
+        return true;
+
+    const auto own = m_target == ETarget::POPUP ? DrawOrder::EPlane::LAYER_POPUP : DrawOrder::layerPlane(layerSurface->m_layer);
+    // the x-ray snapshot is taken before any window
+    return plane <= own && !(m_cachedFromSnapshot && plane >= DrawOrder::EPlane::WINDOWS);
+}
+
 void CGlassLayerSurface::markBackgroundDirty() {
     if (m_backgroundDirty)
         return;
@@ -434,7 +444,7 @@ bool CGlassLayerSurface::wantsBackgroundResample(PHLMONITOR monitor, const CBox&
     const bool popupMoved = m_target == ETarget::POPUP && m_sampledPixelBox != layerBox;
 
     return !m_hasCachedSample ||
-           g_pGlobalState->getSceneGeneration(monitor) != m_lastSceneGeneration ||
+           g_pGlobalState->getLayerSceneGeneration(monitor) != m_lastSceneGeneration ||
            isAnimating || m_backgroundDirty || forceLive || regionBoxChanged || popupMoved ||
            xray != m_cachedFromSnapshot;
 }
@@ -479,7 +489,7 @@ void CGlassLayerSurface::sampleAndRedirect(Render::CRenderContext& ctx, PHLMONIT
     // When only the layer surface content changed (e.g. waybar clock tick)
     // but no window moved behind us, we reuse the cached blurred background.
     // This skips the most expensive GPU work (blit + 6 blur passes).
-    const uint64_t currentGeneration = g_pGlobalState->getSceneGeneration(monitor);
+    const uint64_t currentGeneration = g_pGlobalState->getLayerSceneGeneration(monitor);
     const bool     backgroundChanged = wantsBackgroundResample(monitor, *layerBox, xray);
 
     // X-ray never samples the live frame: it holds the windows it hides.

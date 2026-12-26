@@ -1,6 +1,7 @@
 #pragma once
 
 #include <chrono>
+#include <hyprland/src/desktop/DesktopTypes.hpp>
 
 // Client surface commits are the only signal that content below a glassed layer
 // or window changed (e.g. a playing video) - the scene-generation cache only
@@ -21,4 +22,8 @@ namespace BackgroundDamageObserver {
     // shared timer fires at the earliest owed deadline and hands each window
     // and layer its deferred mark. Disarming the observer cancels it.
     void deferResample(std::chrono::steady_clock::time_point deadline);
+
+    // `below` changed with no commit (dim, or glass the rate limit held back): marks the window
+    // glass stacked above it that sampled since then.
+    void markGlassAbove(const PHLWINDOW& below, std::chrono::steady_clock::time_point since);
 }

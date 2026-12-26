@@ -66,6 +66,16 @@ class CGlassDecoration : public IHyprWindowDecoration {
     // The monitor is gone: its framebuffers can never be reused.
     void forgetMonitor(MONITORID monitor) { m_monitorGlass.erase(monitor); }
 
+    // True when this window sampled its backdrop at or after `since`.
+    [[nodiscard]] bool sampledSince(std::chrono::steady_clock::time_point since) const { return m_lastSampleAt >= since; }
+
+    // Glass below is redrawn next frame: sample it in that same frame, past our own rate limit,
+    // or we lag one interval and owe it again. A resample already waiting on the limit covers it.
+    void resampleAfterGlassBelow();
+
+    // False while every sample comes from the x-ray snapshot, which holds no window.
+    [[nodiscard]] bool samplesWindows() const;
+
     // Public wrappers around the private tag/config resolution below, so other
     // glass consumers that key off this window (subsurface item glass — see
     // GlassSubsurfaceState.cpp) apply exactly the same enable/disable rules and
@@ -99,6 +109,8 @@ class CGlassDecoration : public IHyprWindowDecoration {
     };
     std::unordered_map<MONITORID, SMonitorGlass> m_monitorGlass;
 
+    void applyDirtyMark(std::chrono::steady_clock::time_point now);
+
     // Frees the caches of monitors the window no longer lives on.
     void pruneMonitorGlass(const PHLWINDOW& window);
     // Glass off: only the own monitor's sample stays, as a window on one monitor keeps it.
@@ -111,6 +123,9 @@ class CGlassDecoration : public IHyprWindowDecoration {
     std::chrono::steady_clock::time_point m_lastDirtyMark{};
     // A mark the rate limit held back: the last change of a burst must still land.
     std::optional<std::chrono::steady_clock::time_point> m_deferredResampleAt;
+    // Since when a change has waited on that limit, and the last real sample.
+    std::optional<std::chrono::steady_clock::time_point> m_heldBackSince;
+    std::chrono::steady_clock::time_point                m_lastSampleAt{};
 
     // Whether we currently hold the noblur window property on our window.
     // Glass replaces Hyprland's blur, and Hyprland's cached-blur optimization
@@ -124,6 +139,7 @@ class CGlassDecoration : public IHyprWindowDecoration {
     bool m_glassWasEnabled = false;
 
     float m_lastSelfSample = 0.0f;
+    bool  m_lastXray       = false; // x-ray as of the last draw that queued glass
 
     // Focus light: whether this is the active window, and the fade the last
     // change started (from its level then, at that time).
@@ -157,6 +173,7 @@ class CGlassDecoration : public IHyprWindowDecoration {
     // fold — a second fold in the same frame would make the hash depend on how
     // many duplicate copies happened to render, not on the scene.
     uint64_t m_lastFoldedFrameSerial = 0;
+    float    m_foldedDim             = 0.0f; // dimPercent at the last fold
 
     void               queueGlassPass(Render::CRenderContext& ctx, float alpha, bool xray);
     [[nodiscard]] bool isCurrentGlassPass(uint64_t serial, uint32_t index) const {

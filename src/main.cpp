@@ -18,6 +18,7 @@
 #include "PluginConfig.hpp"
 #include "RenderGuards.hpp"
 #include "SubsurfaceGeometry.hpp"
+#include "WorkspaceAnimation.hpp"
 
 #include <hyprland/src/Compositor.hpp>
 #include <hyprland/src/desktop/state/FadingOutState.hpp>
@@ -109,6 +110,21 @@ static void foldFadeouts(const PHLMONITOR& monitor, size_t& hash) {
     }
 }
 
+// Layers under the windows are in every sample. Hyprland also moves, fades and restacks them
+// itself, with no commit: folding them into the fingerprint makes each such step a change.
+static void foldLayersBelowWindows(const PHLMONITOR& monitor, size_t& hash) {
+    for (const size_t level : {0, 1}) { // zwlr_layer_shell_v1 background and bottom
+        for (const auto& ref : monitor->m_layerSurfaceLayers[level]) {
+            const auto layer = ref.lock();
+            if (!layer || !layer->mapped())
+                continue;
+
+            Hash::hashCombine(hash, layer.get(), level, layer->positionAnimation()->value(), layer->sizeAnimation()->value(),
+                              layer->alpha().getTotal());
+        }
+    }
+}
+
 static void onNewWindow(PHLWINDOW window) {
     if (std::ranges::any_of(window->presentation().decorations(),
                             [](const auto& decoration) { return decoration->getDisplayName() == "HyprGlass"; }))
@@ -168,19 +184,6 @@ static void foldUndecoratedWindow(Render::CRenderContext& ctx, const PHLWINDOW& 
 
 // ── Duplicate window copies ──────────────────────────────────────────────────
 
-// Every special workspace with alpha left gets its own pass over the same window
-// list, and no render stage names the workspace a pass is drawing.
-static bool otherSpecialWorkspaceVisible(const PHLWORKSPACE& workspace) {
-    for (const auto& ref : State::workspaceState()->workspaces()) {
-        const auto other = ref.lock();
-        if (!other || other == workspace || other->type() != Workspace::eWorkspaceType::SPECIAL)
-            continue;
-        if (other->m_alpha->value() > 0.f)
-            return true;
-    }
-    return false;
-}
-
 // Mirrors renderWorkspaceWindowsFullscreen(): a floating window allowed over
 // fullscreen is rendered once below the fullscreen window and once above it.
 // True only for the first of those two copies, false whenever anything is
@@ -228,7 +231,7 @@ static bool isRedundantCopy(const PHLWINDOW& window, const PHLMONITOR& monitor) 
 
     if (window->m_monitor == workspace->m_monitor && (workspace->type() == Workspace::eWorkspaceType::SPECIAL) != window->onSpecialWorkspace())
         return false;
-    if (workspace->type() == Workspace::eWorkspaceType::SPECIAL && (window->m_monitor != workspace->m_monitor || otherSpecialWorkspaceVisible(workspace)))
+    if (workspace->type() == Workspace::eWorkspaceType::SPECIAL && (window->m_monitor != workspace->m_monitor || WorkspaceAnimation::visibleSpecialWorkspaces(workspace) > 0))
         return false;
 
     if (window->isFadingOutUnderFullscreen() || !window->shouldRenderOverFullscreen())
@@ -978,10 +981,10 @@ APICALL EXPORT PLUGIN_DESCRIPTION_INFO PLUGIN_INIT(HANDLE handle) {
         }));
 
     // Render-order fingerprint: restart the running hash at RENDER_BEGIN with the
-    // monitor's fade-outs, then at RENDER_LAST_MOMENT compare it to last frame's and
-    // bump scene generation on a change. Both fire inside renderMonitor() strictly
-    // before endRender() runs the render pass, so a bump here reaches this same
-    // frame's resample checks.
+    // monitor's fade-outs and the layers under its windows, then at
+    // RENDER_LAST_MOMENT compare it to last frame's and bump scene generation on a
+    // change. Both fire inside renderMonitor() strictly before endRender() runs the
+    // render pass, so a bump here reaches this same frame's resample checks.
     g_pGlobalState->listeners.push_back(Event::bus()->m_events.render.stage.listen(
         [](Event::SRenderStageEvent event) {
             if (event.stage != RENDER_BEGIN)
@@ -990,6 +993,9 @@ APICALL EXPORT PLUGIN_DESCRIPTION_INFO PLUGIN_INIT(HANDLE handle) {
                 auto& fingerprint       = g_pGlobalState->renderFingerprints[monitor->m_id];
                 fingerprint.runningHash = 0;
                 foldFadeouts(monitor, fingerprint.runningHash);
+                foldLayersBelowWindows(monitor, fingerprint.runningHash);
+                // drawn under a special workspace's windows, and faded with no commit
+                Hash::hashCombine(fingerprint.runningHash, monitor->m_specialDim->value(), monitor->m_specialBlur->value());
             }
         }));
     g_pGlobalState->listeners.push_back(Event::bus()->m_events.render.stage.listen(

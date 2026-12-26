@@ -1,16 +1,22 @@
 #include "BackgroundDamageObserver.hpp"
 
+#include "DrawOrder.hpp"
 #include "GlassDecoration.hpp"
 #include "GlassLayerSurface.hpp"
 #include "GlassRenderer.hpp"
 #include "Globals.hpp"
 #include "MonitorReach.hpp"
 #include "WindowGeometry.hpp"
+#include "WorkspaceAnimation.hpp"
 
+#include <hyprland/src/desktop/state/FocusState.hpp>
+#include <hyprland/src/desktop/state/WindowState.hpp>
 #include <hyprland/src/desktop/view/LayerSurface.hpp>
+#include <hyprland/src/desktop/view/Popup.hpp>
 #include <hyprland/src/desktop/view/WLSurface.hpp>
 #include <hyprland/src/desktop/view/window/Window.hpp>
 #include <hyprland/src/event/EventBus.hpp>
+#include <hyprland/src/managers/fullscreen/FullscreenController.hpp>
 #include <hyprland/src/protocols/XDGShell.hpp>
 #include <hyprland/src/protocols/core/Compositor.hpp>
 #include <hyprland/src/protocols/core/Subcompositor.hpp>
@@ -33,8 +39,9 @@ namespace {
 
     // Root of the tree this surface belongs to: the window/layer/lock-screen root
     // surface, or the topmost popup of a layer-owned popup chain. Mirrors how
-    // Hyprland propagates the T1 owner down subsurface and popup chains.
-    SP<CWLSurfaceResource> ownerRootSurface(SP<CWLSurfaceResource> resource) {
+    // Hyprland propagates the T1 owner down subsurface and popup chains. `viaPopup`
+    // reports a popup anywhere on the way up.
+    SP<CWLSurfaceResource> ownerRootSurface(SP<CWLSurfaceResource> resource, bool* viaPopup = nullptr) {
         for (int depth = 0; resource && depth < MAX_TREE_DEPTH; ++depth) {
             const auto role = resource->m_role;
             if (role->role() == SURFACE_ROLE_SUBSURFACE) {
@@ -50,6 +57,8 @@ namespace {
                 const auto popup      = xdgSurface ? xdgSurface->m_popup.lock() : nullptr;
                 if (!popup)
                     return resource;
+                if (viaPopup)
+                    *viaPopup = true;
 
                 const auto parent = popup->m_parent.lock();
                 if (!parent) // layer-shell popup: no toplevel above it
@@ -164,20 +173,100 @@ namespace {
         }
     }
 
-    // Whether the commit reaches what a monitor drawing the window's glass samples. A sample
-    // stops at its monitor's edge, so the margin spilling over a gap does not count.
-    bool canBeInSample(const PHLWINDOW& window, const CBox& damaged) {
+    // Where Hyprland draws the committing surface; nullopt when that is not known.
+    std::optional<DrawOrder::EPlane> planeOf(const PHLWINDOW& window, const SP<CWLSurfaceResource>& resource, bool& popup) {
+        const auto root = ownerRootSurface(resource, &popup);
+        if (window)
+            return DrawOrder::EPlane::WINDOWS;
+
+        const auto wlSurface = root ? CWLSurface::fromResource(root) : nullptr;
+        const auto view      = wlSurface ? wlSurface->view() : nullptr;
+        if (!view)
+            return std::nullopt;
+
+        if (view->type() == VIEW_TYPE_POPUP) {
+            const auto layerPopup = CPopup::fromView(view);
+            return layerPopup && layerPopup->layerOwner() ? std::optional(DrawOrder::EPlane::LAYER_POPUP) : std::nullopt;
+        }
+
+        const auto layer = CLayerSurface::fromView(view);
+        return layer ? std::optional(DrawOrder::layerPlane(layer->m_layer)) : std::nullopt;
+    }
+
+    // The window's place in Hyprland's draw order; nullopt while it moves between workspaces.
+    std::optional<DrawOrder::SWindow> drawPosition(const PHLWINDOW& window, bool popup) {
+        if (!window || !window->mapped() || !window->m_workspace || window->presentation().movingFromMonitor())
+            return std::nullopt;
+
+        const auto& windows = Desktop::windowState()->windows();
+        const auto  entry   = std::ranges::find(windows, window);
+        if (entry == windows.end())
+            return std::nullopt;
+
+        const auto focus = Desktop::focusState();
+        return DrawOrder::SWindow{
+            .pinned    = (window->m_state & WINDOW_STATE_PINNED) && window->isFloating(),
+            .floating  = window->isFloating(),
+            .special   = window->onSpecialWorkspace(),
+            .focused   = focus && focus->window() == window,
+            .popup     = popup,
+            .workspace = window->m_workspace.get(),
+            .index     = static_cast<size_t>(entry - windows.begin()),
+        };
+    }
+
+    // Not relied on: a fullscreen window has a pass order of its own, a moving workspace mixes
+    // two, and a second visible special workspace draws the special tiled windows again, over floats.
+    bool plainDrawOrder(const PHLMONITOR& monitor) {
+        return !Fullscreen::controller()->hasFullscreen(monitor->m_activeWorkspace) &&
+            !Fullscreen::controller()->hasFullscreen(monitor->m_activeSpecialWorkspace) && !WorkspaceAnimation::anyWorkspaceAnimating(monitor) &&
+            WorkspaceAnimation::visibleSpecialWorkspaces() < 2;
+    }
+
+    // With a second special workspace visible a tiled special window is drawn twice, and the
+    // glass of the second copy has the first one in its sample.
+    bool drawnTwice(const PHLWINDOW& window) {
+        return window->onSpecialWorkspace() && !window->isFloating() && WorkspaceAnimation::visibleSpecialWorkspaces() > 1;
+    }
+
+    // What a commit is, for deciding which glass can have it in its sample.
+    struct SCommit {
+        PHLWINDOW                        window; // null for layers and their popups
+        std::optional<DrawOrder::EPlane> plane;
+        bool                             popup = false;
+        CBox                             damaged; // global logical
+    };
+
+    // Whether the commit can be in the window glass's sample: it reaches what a monitor
+    // drawing that glass samples, and is not certainly drawn after it. Unsure means yes.
+    bool canBeInSample(const SCommit& commit, const CGlassDecoration& decoration, const PHLWINDOW& window) {
         const auto box = WindowGeometry::computePaddedGlobalBox(window, 0.0f);
         if (!box)
             return false;
 
-        return std::ranges::any_of(State::monitorState()->monitors(), [&](const auto& monitor) {
+        bool reached = false;
+        bool plain   = true;
+        for (const auto& monitor : State::monitorState()->monitors()) {
             if (!monitor || (window->m_monitor != monitor && !WindowGeometry::glassReaches(window, monitor)))
-                return false;
+                continue;
 
             const auto area = MonitorReach::sampledArea(*box, monitor->logicalBox(), GlassRenderer::SAMPLE_PADDING_PX / monitor->m_scale);
-            return area && area->overlaps(damaged);
-        });
+            reached         = reached || (area && area->overlaps(commit.damaged));
+            plain           = plain && plainDrawOrder(monitor);
+        }
+
+        if (!reached || !commit.plane)
+            return reached;
+        if (*commit.plane != DrawOrder::EPlane::WINDOWS)
+            return *commit.plane < DrawOrder::EPlane::WINDOWS;
+
+        // the x-ray snapshot holds no window
+        if (!decoration.samplesWindows())
+            return false;
+
+        const auto surface = plain ? drawPosition(commit.window, commit.popup) : std::nullopt;
+        const auto glass   = plain ? drawPosition(window, false) : std::nullopt;
+        return !surface || !glass || !DrawOrder::drawnAfter(*surface, *glass);
     }
 
     void onSurfaceCommit(const SP<CWLSurfaceResource>& resource) {
@@ -243,12 +332,19 @@ namespace {
         damage.translate(box->pos());
         const CBox damagedBox = damage.getExtents();
 
+        SCommit commit{.window = committingWindow, .plane = std::nullopt, .popup = false, .damaged = damagedBox};
+        commit.plane = planeOf(committingWindow, resource, commit.popup);
+
         for (const auto& [_, state] : g_pGlobalState->layerSurfaces) {
             const auto layer = state->getLayerSurface();
             if (!layer || !layer->mapped())
                 continue;
 
             if (!state->liveResampleEnabled())
+                continue;
+
+            // drawn after this glass: never in its sample
+            if (commit.plane && !state->canSample(*commit.plane))
                 continue;
 
             // PROTOCOL_REGION: a commit overlapping only the non-region part of the
@@ -302,10 +398,10 @@ namespace {
                 // Null (destroyed) or the committing surface's own tree: a
                 // window's popups/subsurfaces are its own content, not its
                 // background, regardless of tree depth.
-                if (!window || window == committingWindow)
+                if (!window || (window == committingWindow && !drawnTwice(window)))
                     continue;
 
-                if (canBeInSample(window, damagedBox))
+                if (canBeInSample(commit, *decoration, window))
                     decoration->markBackgroundDirty();
             }
         }
@@ -413,6 +509,23 @@ void BackgroundDamageObserver::deferResample(std::chrono::steady_clock::time_poi
         return;
 
     timer->updateTimeout(delay);
+}
+
+void BackgroundDamageObserver::markGlassAbove(const PHLWINDOW& below, std::chrono::steady_clock::time_point since) {
+    if (!g_pGlobalState)
+        return;
+    const auto box = WindowGeometry::computePaddedGlobalBox(below, 0.0f);
+    if (!box)
+        return;
+
+    // the change counts as a commit of its own
+    const SCommit commit{.window = below, .plane = DrawOrder::EPlane::WINDOWS, .popup = false, .damaged = *box};
+    for (const auto& decoration : g_pGlobalState->decorations) {
+        auto*      above  = decoration.get();
+        const auto window = above ? above->getOwner() : PHLWINDOW{};
+        if (window && (window != below || drawnTwice(below)) && above->sampledSince(since) && canBeInSample(commit, *above, window))
+            above->resampleAfterGlassBelow();
+    }
 }
 
 void BackgroundDamageObserver::refreshEnabled() {

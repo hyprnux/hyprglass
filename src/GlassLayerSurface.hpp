@@ -2,6 +2,7 @@
 
 #include "ContrastMeter.hpp"
 #include "Contour.hpp"
+#include "DrawOrder.hpp"
 #include "GlassRenderer.hpp"
 #include "PluginConfig.hpp"
 
@@ -69,6 +70,9 @@ class CGlassLayerSurface {
 
     // Content below committed damage in our sample region — resample next frame
     void markBackgroundDirty();
+
+    // False for content Hyprland draws after this glass, or that its x-ray snapshot never holds.
+    [[nodiscard]] bool canSample(DrawOrder::EPlane plane) const;
 
     // Applies a mark markBackgroundDirty() owed under the rate limit once its
     // deadline passed, or re-arms the shared timer for it.

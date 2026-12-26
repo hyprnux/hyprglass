@@ -22,4 +22,17 @@ namespace WorkspaceAnimation {
     return false;
 }
 
+// Every special workspace with alpha left gets its own pass over the same window
+// list on every monitor, and no render stage names the workspace a pass is drawing.
+[[nodiscard]] inline int visibleSpecialWorkspaces(const PHLWORKSPACE& except = nullptr) {
+    int visible = 0;
+    for (const auto& ref : State::workspaceState()->workspaces()) {
+        const auto ws = ref.lock();
+        if (ws && ws != except && ws->type() == Workspace::eWorkspaceType::SPECIAL && ws->m_alpha->value() > 0.f)
+            ++visible;
+    }
+
+    return visible;
+}
+
 } // namespace WorkspaceAnimation

@@ -105,7 +105,7 @@ bool CGlassSubsurfaceState::wantsBackgroundResample(PHLMONITOR monitor, const CB
     const bool movedOrResized = pixelBox.x != m_lastPixelBox.x || pixelBox.y != m_lastPixelBox.y ||
                                 pixelBox.w != m_lastPixelBox.w || pixelBox.h != m_lastPixelBox.h;
 
-    return !m_hasCachedSample || g_pGlobalState->getSceneGeneration(monitor) != m_lastSceneGeneration || movedOrResized;
+    return !m_hasCachedSample || g_pGlobalState->getLayerSceneGeneration(monitor) != m_lastSceneGeneration || movedOrResized;
 }
 
 void CGlassSubsurfaceState::sampleAndRedirect(Render::CRenderContext& ctx, PHLMONITOR monitor, const CBox& pixelBox, float alpha) {
@@ -127,7 +127,7 @@ void CGlassSubsurfaceState::sampleAndRedirect(Render::CRenderContext& ctx, PHLMO
     Diagnostics::CScopedStageTimer stageTimer(ctx, Diagnostics::EStage::SubsurfaceSample);
     const MONITORID monitorId = monitor ? monitor->m_id : -1; // -1 mirrors Hyprland's own MONITOR_INVALID
 
-    const uint64_t currentGeneration = g_pGlobalState->getSceneGeneration(monitor);
+    const uint64_t currentGeneration = g_pGlobalState->getLayerSceneGeneration(monitor);
     const bool     backgroundChanged = wantsBackgroundResample(monitor, pixelBox);
 
     const bool sampleCovered = !backgroundChanged ||
