@@ -194,8 +194,76 @@ SFoldedBlur foldBlurPasses(float radius, int iterations) noexcept {
     return {totalRadius / std::sqrt(static_cast<float>(foldedIterations)), foldedIterations};
 }
 
+// Runs `draw` once per rectangle, clipped to it. Leaves the scissor off.
+template <typename Draw>
+static void drawInside(Render::CRenderContext& ctx, const CRegion& region, Draw&& draw) {
+    region.forEachRect([&](const auto& rect) {
+        g_pHyprOpenGL->scissor(ctx, CBox{static_cast<double>(rect.x1), static_cast<double>(rect.y1), static_cast<double>(rect.x2 - rect.x1),
+                                         static_cast<double>(rect.y2 - rect.y1)}, false);
+        draw();
+    });
+    g_pHyprOpenGL->scissor(ctx, nullptr);
+}
+
+SBlur blurFor(const SResolveContext& resolveContext) {
+    const float strength = resolvePresetFloat(resolveContext, &SPresetValues::blurStrength, &SOverridableConfig::blurStrength);
+
+    SBlur blur;
+    blur.downscale  = strength >= BLUR_DOWNSCALE_THRESHOLD ? BLUR_DOWNSCALE_MAX : 1;
+    blur.radius     = strength * 12.0f / blur.downscale;
+    blur.iterations = std::clamp(static_cast<int>(resolvePresetInt(resolveContext, &SPresetValues::blurIterations, &SOverridableConfig::blurIterations)), 1, 5);
+
+    if (resolveContext.config.blurFold && **resolveContext.config.blurFold) {
+        const SFoldedBlur folded = foldBlurPasses(blur.radius, blur.iterations);
+        blur.radius     = folded.radius;
+        blur.iterations = folded.iterations;
+    }
+    return blur;
+}
+
+PartialBlur::SReach reachFor(const SResolveContext& resolveContext, const SBlur& blur, const CBox& box, float monitorScale) {
+    const auto value = [&](auto preset, auto config, float fallback = 0.0f) {
+        const float resolved = std::fabs(resolvePresetFloat(resolveContext, preset, config, fallback));
+        return std::isfinite(resolved) ? resolved : 0.0f;
+    };
+    const float minDimension = static_cast<float>(std::min(box.w, box.h));
+
+    // the offsets the glass shader adds to its own place (Shaders.hpp): the dome's slope is at most 4
+    float look = 4.0f * value(&SPresetValues::lensDistortion, &SOverridableConfig::lensDistortion) * minDimension * 0.006f;
+    if (value(&SPresetValues::edgeHeight, &SOverridableConfig::edgeHeight) > 0.0f)
+        look += LENS_REFLECTION_REACH_PX + minDimension *
+            effectiveEdgeThickness(value(&SPresetValues::edgeThickness, &SOverridableConfig::edgeThickness),
+                                   value(&SPresetValues::edgeThicknessPx, &SOverridableConfig::edgeThicknessPx), monitorScale, minDimension);
+    else
+        look += value(&SPresetValues::refractionStrength, &SOverridableConfig::refractionStrength, GlobalDefaults::REFRACTION_STRENGTH) * 50.0f *
+            (1.0f + 0.35f * value(&SPresetValues::chromaticAberration, &SOverridableConfig::chromaticAberration));
+
+    PartialBlur::SReach reach;
+    if (blur.radius > 0.0f) {
+        reach.passTexels = static_cast<int>(std::ceil(std::min(blur.radius, BLUR_SHADER_TAP_CAP)));
+        reach.iterations = blur.iterations;
+    }
+    // two texels: the sample is drawn with linear filtering
+    reach.lookPx = static_cast<int>(std::ceil(std::min(look, 1e6f))) + 2 * blur.downscale;
+    return reach;
+}
+
+PartialBlur::SGrid gridOf(const SSampleMap& map, const Vector2D& framebufferSize) {
+    PartialBlur::SGrid grid;
+    grid.width   = map.width;
+    grid.height  = map.height;
+    grid.originX = map.srcX0;
+    grid.originY = map.srcY0;
+    grid.scaleX  = static_cast<double>(map.width) / map.fullWidth;
+    grid.scaleY  = static_cast<double>(map.height) / map.fullHeight;
+    grid.read    = CBox{static_cast<double>(map.readX0), static_cast<double>(map.readY0), static_cast<double>(map.readX1 - map.readX0),
+                        static_cast<double>(map.readY1 - map.readY0)}
+                    .intersection(CBox{0.0, 0.0, framebufferSize.x, framebufferSize.y});
+    return grid;
+}
+
 void sampleBackground(Render::CRenderContext& ctx, SP<Render::IFramebuffer>& sampleFramebuffer,
-                       SP<Render::IFramebuffer> sourceFramebuffer, CBox box, SSampleMap& outMap, int downscale) {
+                       SP<Render::IFramebuffer> sourceFramebuffer, CBox box, SSampleMap& outMap, int downscale, const CRegion* area) {
     if (!sourceFramebuffer)
         return;
 
@@ -207,7 +275,8 @@ void sampleBackground(Render::CRenderContext& ctx, SP<Render::IFramebuffer>& sam
     // GPU actually reads off the source framebuffer, not the (possibly
     // half-res) destination the sample FBO ends up holding.
     if (const auto monitor = ctx.m_data.pMonitor.lock())
-        Diagnostics::recordSampledPixels(monitor->m_id, static_cast<double>(map.readX1 - map.readX0) * static_cast<double>(map.readY1 - map.readY0));
+        Diagnostics::recordSampledPixels(monitor->m_id, area ? PartialBlur::areaOf(*area) / (map.scaleX * map.scaleY) :
+            static_cast<double>(map.readX1 - map.readX0) * static_cast<double>(map.readY1 - map.readY0));
 
     int sampleWidth  = map.width;
     int sampleHeight = map.height;
@@ -263,17 +332,25 @@ void sampleBackground(Render::CRenderContext& ctx, SP<Render::IFramebuffer>& sam
     // doesn't cover the whole FBO. Clamped regions (near monitor edges)
     // would otherwise leave uninitialized GPU memory (pink artifacts) outside
     // the blit; a full-rect blit overwrites every texel, so the clear is redundant.
-    if (destinationClamped) {
-        g_pHyprOpenGL->bindFramebuffer(GL_FRAMEBUFFER, fbId(sampleFramebuffer));
-        glClearColor(0.0f, 0.0f, 0.0f, 0.0f);
-        glClear(GL_COLOR_BUFFER_BIT);
-    }
+    const auto clearAndBlit = [&] {
+        if (destinationClamped) {
+            g_pHyprOpenGL->bindFramebuffer(GL_FRAMEBUFFER, fbId(sampleFramebuffer));
+            glClearColor(0.0f, 0.0f, 0.0f, 0.0f);
+            glClear(GL_COLOR_BUFFER_BIT);
+        }
 
-    g_pHyprOpenGL->bindFramebuffer(GL_READ_FRAMEBUFFER, fbId(sourceFramebuffer));
-    g_pHyprOpenGL->bindFramebuffer(GL_DRAW_FRAMEBUFFER, fbId(sampleFramebuffer));
-    glBlitFramebuffer(srcX0, srcY0, srcX1, srcY1,
-                      dstX0, dstY0, dstX1, dstY1,
-                      GL_COLOR_BUFFER_BIT, GL_LINEAR);
+        g_pHyprOpenGL->bindFramebuffer(GL_READ_FRAMEBUFFER, fbId(sourceFramebuffer));
+        g_pHyprOpenGL->bindFramebuffer(GL_DRAW_FRAMEBUFFER, fbId(sampleFramebuffer));
+        glBlitFramebuffer(srcX0, srcY0, srcX1, srcY1,
+                          dstX0, dstY0, dstX1, dstY1,
+                          GL_COLOR_BUFFER_BIT, GL_LINEAR);
+    };
+
+    // An area is the whole blit, clipped: a blit of its own coordinates would round differently.
+    if (area)
+        drawInside(ctx, *area, clearAndBlit);
+    else
+        clearAndBlit();
 }
 
 void blendOwnContent(Render::CRenderContext& ctx, SP<Render::IFramebuffer>& sampleFramebuffer, PHLWINDOW window,
@@ -403,88 +480,168 @@ void blendOwnContent(Render::CRenderContext& ctx, SP<Render::IFramebuffer>& samp
         nullptr);
 }
 
+// Hyprland aborts on a framebuffer it cannot complete instead of failing here: what keeps
+// this allocation possible is the bounded sample size (sampleMapFor()).
+static bool matchFramebuffer(SP<Render::IFramebuffer>& framebuffer, const SP<Render::IFramebuffer>& model, const char* name) {
+    if (!framebuffer)
+        framebuffer = g_pHyprRenderer->createFB(name);
+
+    if (framebuffer->m_size.x != model->m_size.x || framebuffer->m_size.y != model->m_size.y || framebuffer->m_drmFormat != model->m_drmFormat)
+        framebuffer->alloc(static_cast<int>(model->m_size.x), static_cast<int>(model->m_size.y), model->m_drmFormat);
+
+    return framebuffer->isAllocated() && framebuffer->getTexture();
+}
+
+// The one of `recent` that has the model's size, or the one longest unused.
+static SP<Render::IFramebuffer>& recentFramebuffer(SGlobalState::TRecentFramebuffers& recent, const SP<Render::IFramebuffer>& model) {
+    auto match = std::ranges::find_if(recent, [&](const auto& framebuffer) {
+        return framebuffer && framebuffer->m_size == model->m_size && framebuffer->m_drmFormat == model->m_drmFormat;
+    });
+    if (match == recent.end())
+        match = std::prev(recent.end());
+    std::rotate(recent.begin(), match, std::next(match));
+    return recent.front();
+}
+
+// The blur program and the state its passes need. pass() draws one, from one framebuffer into another of
+// the same size; the destructor hands the caller's GL state back without querying (avoids pipeline stalls).
+class CBlurPasses {
+  public:
+    CBlurPasses(int width, int height, float radius, SP<Render::IFramebuffer> callerFramebuffer) :
+        m_width(width), m_height(height), m_caller(std::move(callerFramebuffer)) {
+        // Fullscreen quad projection: maps VAO positions [0,1] to clip space [-1,1]
+        static constexpr std::array<float, 9> FULLSCREEN_PROJECTION = {
+            2.0f, 0.0f, 0.0f,
+            0.0f, 2.0f, 0.0f,
+           -1.0f,-1.0f, 1.0f,
+        };
+
+        // Each pass overwrites its whole target: blending would mix in the temp FBO's
+        // previous contents, a leaked scissor or stencil would leave texels unwritten.
+        g_pHyprRenderer->blend(false);
+        if (glIsEnabled(GL_SCISSOR_TEST)) {
+            glDisable(GL_SCISSOR_TEST);
+            Diagnostics::recordStateDesync("scissor on before the blur passes");
+        }
+        g_pHyprOpenGL->setCapStatus(GL_STENCIL_TEST, false);
+        if (glIsEnabled(GL_STENCIL_TEST)) {
+            glDisable(GL_STENCIL_TEST);
+            Diagnostics::recordStateDesync("stencil on before the blur passes");
+        }
+
+        auto shader = g_pHyprOpenGL->useShader(g_pGlobalState->shaderManager.blurShader);
+        shader->setUniformMatrix3fv(SHADER_PROJ, 1, GL_FALSE, FULLSCREEN_PROJECTION);
+        shader->setUniformInt(SHADER_TEX, 0);
+        glUniform1f(uniforms().radius, radius);
+        glBindVertexArray(shader->getUniformLocation(SHADER_SHADER_VAO));
+        g_pHyprOpenGL->setViewport(0, 0, m_width, m_height);
+        g_pHyprOpenGL->setActiveTexture(GL_TEXTURE0);
+    }
+
+    ~CBlurPasses() {
+        // The viewport must match the re-bound framebuffer's own size.
+        g_pHyprRenderer->blend(true); // Hyprland's state at every element boundary
+        g_pHyprOpenGL->bindFramebuffer(GL_FRAMEBUFFER, fbId(m_caller));
+        glBindVertexArray(0);
+        g_pHyprOpenGL->setViewport(0, 0, static_cast<int>(m_caller->m_size.x), static_cast<int>(m_caller->m_size.y));
+    }
+
+    CBlurPasses(const CBlurPasses&)            = delete;
+    CBlurPasses& operator=(const CBlurPasses&) = delete;
+
+    void horizontal(const SP<Render::IFramebuffer>& from, const SP<Render::IFramebuffer>& to) const { bind(from, to, 1.0f / m_width, 0.0f); }
+    void vertical(const SP<Render::IFramebuffer>& from, const SP<Render::IFramebuffer>& to) const { bind(from, to, 0.0f, 1.0f / m_height); }
+    static void draw() { glDrawArrays(GL_TRIANGLE_STRIP, 0, 4); }
+
+  private:
+    static const SBlurUniforms& uniforms() { return g_pGlobalState->shaderManager.blurUniforms; }
+
+    static void bind(const SP<Render::IFramebuffer>& from, const SP<Render::IFramebuffer>& to, float directionX, float directionY) {
+        g_pHyprOpenGL->bindFramebuffer(GL_FRAMEBUFFER, fbId(to));
+        from->getTexture()->bind();
+        glUniform2f(uniforms().direction, directionX, directionY);
+    }
+
+    int                      m_width, m_height;
+    SP<Render::IFramebuffer> m_caller;
+};
+
 void blurBackground(Render::CRenderContext& ctx, SP<Render::IFramebuffer> sampleFramebuffer, float radius,
                      int iterations, SP<Render::IFramebuffer> callerFramebuffer,
                      SP<Render::IFramebuffer>* temporaryFramebuffer) {
-    auto& shaderManager = g_pGlobalState->shaderManager;
-    if (!sampleFramebuffer || !callerFramebuffer || radius <= 0.0f || iterations <= 0 || !shaderManager.isInitialized())
+    if (!sampleFramebuffer || !callerFramebuffer || radius <= 0.0f || iterations <= 0 || !g_pGlobalState->shaderManager.isInitialized())
         return;
 
     Diagnostics::CScopedStageTimer stageTimer(ctx, Diagnostics::EStage::BlurBackground);
 
+    const int width  = static_cast<int>(sampleFramebuffer->m_size.x);
+    const int height = static_cast<int>(sampleFramebuffer->m_size.y);
+
     // Two ping-pong passes (horizontal, vertical) per iteration.
     if (const auto monitor = ctx.m_data.pMonitor.lock())
-        Diagnostics::recordBlurPasses(monitor->m_id, static_cast<uint64_t>(iterations) * 2);
+        Diagnostics::recordBlurPasses(monitor->m_id, static_cast<uint64_t>(iterations) * 2, 2.0 * iterations * width * height);
 
-    int width  = static_cast<int>(sampleFramebuffer->m_size.x);
-    int height = static_cast<int>(sampleFramebuffer->m_size.y);
-
-    auto& blurTempFramebuffer = temporaryFramebuffer ? *temporaryFramebuffer : g_pGlobalState->blurTempFramebuffer;
-    if (!blurTempFramebuffer)
-        blurTempFramebuffer = g_pHyprRenderer->createFB("hyprglass-blur-temp");
-
-    if (blurTempFramebuffer->m_size.x != width || blurTempFramebuffer->m_size.y != height ||
-        blurTempFramebuffer->m_drmFormat != sampleFramebuffer->m_drmFormat)
-        blurTempFramebuffer->alloc(width, height, sampleFramebuffer->m_drmFormat);
-
-    // Hyprland aborts on a framebuffer it cannot complete instead of failing here: what keeps
-    // this allocation possible is the bounded sample size (sampleMapFor()).
-    if (!blurTempFramebuffer->isAllocated() || !blurTempFramebuffer->getTexture() || !sampleFramebuffer->getTexture())
+    auto& blurTempFramebuffer = temporaryFramebuffer ? *temporaryFramebuffer : recentFramebuffer(g_pGlobalState->blurTempFramebuffers, sampleFramebuffer);
+    if (!matchFramebuffer(blurTempFramebuffer, sampleFramebuffer, "hyprglass-blur-temp") || !sampleFramebuffer->getTexture())
         return;
 
-    // Fullscreen quad projection: maps VAO positions [0,1] to clip space [-1,1]
-    static constexpr std::array<float, 9> FULLSCREEN_PROJECTION = {
-        2.0f, 0.0f, 0.0f,
-        0.0f, 2.0f, 0.0f,
-       -1.0f,-1.0f, 1.0f,
-    };
-
-    const auto& blurUniforms = shaderManager.blurUniforms;
-
-    // Each pass overwrites its whole target: blending would mix in the temp FBO's
-    // previous contents, a leaked scissor or stencil would leave texels unwritten.
-    g_pHyprRenderer->blend(false);
-    if (glIsEnabled(GL_SCISSOR_TEST)) {
-        glDisable(GL_SCISSOR_TEST);
-        Diagnostics::recordStateDesync("scissor on before the blur passes");
-    }
-    g_pHyprOpenGL->setCapStatus(GL_STENCIL_TEST, false);
-    if (glIsEnabled(GL_STENCIL_TEST)) {
-        glDisable(GL_STENCIL_TEST);
-        Diagnostics::recordStateDesync("stencil on before the blur passes");
-    }
-
-    auto shader = g_pHyprOpenGL->useShader(shaderManager.blurShader);
-    shader->setUniformMatrix3fv(SHADER_PROJ, 1, GL_FALSE, FULLSCREEN_PROJECTION);
-    shader->setUniformInt(SHADER_TEX, 0);
-    glUniform1f(blurUniforms.radius, radius);
-    glBindVertexArray(shader->getUniformLocation(SHADER_SHADER_VAO));
-    g_pHyprOpenGL->setViewport(0, 0, width, height);
-    g_pHyprOpenGL->setActiveTexture(GL_TEXTURE0);
+    const CBlurPasses passes(width, height, radius, callerFramebuffer);
 
     // Ping-pong at full resolution: sampleFramebuffer ↔ blurTempFramebuffer
     for (int iteration = 0; iteration < iterations; iteration++) {
-        // Horizontal pass: sampleFramebuffer → blurTempFramebuffer
-        g_pHyprOpenGL->bindFramebuffer(GL_FRAMEBUFFER, fbId(blurTempFramebuffer));
-        sampleFramebuffer->getTexture()->bind();
-        glUniform2f(blurUniforms.direction, 1.0f / width, 0.0f);
-        glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
+        passes.horizontal(sampleFramebuffer, blurTempFramebuffer);
+        passes.draw();
+        passes.vertical(blurTempFramebuffer, sampleFramebuffer);
+        passes.draw();
+    }
+}
 
-        // Vertical pass: blurTempFramebuffer → sampleFramebuffer
-        g_pHyprOpenGL->bindFramebuffer(GL_FRAMEBUFFER, fbId(sampleFramebuffer));
-        blurTempFramebuffer->getTexture()->bind();
-        glUniform2f(blurUniforms.direction, 0.0f, 1.0f / height);
-        glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
+bool refreshArea(Render::CRenderContext& ctx, const SP<Render::IFramebuffer>& sample, const SP<Render::IFramebuffer>& source, const CBox& box,
+                 const PartialBlur::SPlan& plan, const PartialBlur::SReach& reach, const SBlur& blur) {
+    if (!sample || !sample->getTexture() || !source || !g_pGlobalState->shaderManager.isInitialized())
+        return false;
+
+    SSampleMap map;
+    // no blur: the backdrop goes straight into the sample
+    if (reach.blurTexels() == 0) {
+        auto target = sample;
+        sampleBackground(ctx, target, source, box, map, blur.downscale, &plan.output);
+        g_pHyprOpenGL->bindFramebuffer(GL_FRAMEBUFFER, fbId(source));
+        return true;
     }
 
-    // Restore caller's GL state without querying (avoids pipeline stalls).
-    // The viewport must match the re-bound framebuffer's own size.
-    g_pHyprRenderer->blend(true); // Hyprland's state at every element boundary
-    g_pHyprOpenGL->bindFramebuffer(GL_FRAMEBUFFER, fbId(callerFramebuffer));
-    glBindVertexArray(0);
-    g_pHyprOpenGL->setViewport(0, 0,
-        static_cast<int>(callerFramebuffer->m_size.x),
-        static_cast<int>(callerFramebuffer->m_size.y));
+    auto& input = recentFramebuffer(g_pGlobalState->blurInputFramebuffers, sample);
+    auto& temp  = recentFramebuffer(g_pGlobalState->blurTempFramebuffers, sample);
+    if (!matchFramebuffer(input, sample, "hyprglass-blur-input") || !matchFramebuffer(temp, sample, "hyprglass-blur-temp"))
+        return false;
+
+    sampleBackground(ctx, input, source, box, map, blur.downscale, &plan.input);
+
+    Diagnostics::CScopedStageTimer stageTimer(ctx, Diagnostics::EStage::BlurBackground);
+
+    const int   width  = static_cast<int>(sample->m_size.x);
+    const int   height = static_cast<int>(sample->m_size.y);
+    const CBox  texels{0.0, 0.0, static_cast<double>(width), static_cast<double>(height)};
+    double      drawn = 0.0;
+
+    // The passes of blurBackground(), each clipped to what the later ones read. The last one writes the
+    // sample: until then it keeps the blurred rest, which the passes must never see.
+    {
+        const CBlurPasses passes(width, height, blur.radius, source);
+        for (int iteration = 0; iteration < reach.iterations; iteration++) {
+            const CRegion across = PartialBlur::horizontalTarget(plan.output, reach, iteration, texels);
+            const CRegion down   = PartialBlur::verticalTarget(plan.output, reach, iteration, texels);
+            passes.horizontal(input, temp);
+            drawInside(ctx, across, CBlurPasses::draw);
+            passes.vertical(temp, iteration + 1 == reach.iterations ? sample : input);
+            drawInside(ctx, down, CBlurPasses::draw);
+            drawn += PartialBlur::areaOf(across) + PartialBlur::areaOf(down);
+        }
+    }
+
+    if (const auto monitor = ctx.m_data.pMonitor.lock())
+        Diagnostics::recordBlurPasses(monitor->m_id, static_cast<uint64_t>(reach.iterations) * 2, drawn);
+    return true;
 }
 
 bool buildFrostCopy(Render::CRenderContext& ctx, const SP<Render::IFramebuffer>& sample, SP<Render::IFramebuffer>& copy,

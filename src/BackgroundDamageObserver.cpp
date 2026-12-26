@@ -6,6 +6,7 @@
 #include "GlassRenderer.hpp"
 #include "Globals.hpp"
 #include "MonitorReach.hpp"
+#include "PartialBlur.hpp"
 #include "WindowGeometry.hpp"
 #include "WorkspaceAnimation.hpp"
 
@@ -26,6 +27,7 @@
 #include <algorithm>
 #include <exception>
 #include <format>
+#include <vector>
 
 using namespace Desktop::View;
 
@@ -269,6 +271,194 @@ namespace {
         return !surface || !glass || !DrawOrder::drawnAfter(*surface, *glass);
     }
 
+    // Where the committing surface, or a subsurface its commit carried along, is no longer drawn or
+    // newly is, and records where they are now. A surface moves and unmaps without damaging its old place.
+    CRegion movedArea(const SP<CWLSurfaceResource>& resource) {
+        CRegion    moved;
+        const auto follow = [&moved](const SP<CWLSurfaceResource>& surface) {
+            const auto entry = g_pGlobalState->watchedSurfaces.find(surface);
+            const auto drawn = CWLSurface::fromResource(surface);
+            if (entry == g_pGlobalState->watchedSurfaces.end() || !drawn)
+                return;
+
+            const auto box = surface->m_current.texture ? drawn->getSurfaceBoxGlobal().value_or(CBox{}) : CBox{};
+            if (box != entry->second.drawnAt)
+                moved.add(entry->second.drawnAt).add(box);
+            entry->second.drawnAt = box;
+        };
+
+        if (resource->m_subsurfaces.empty())
+            follow(resource);
+        else
+            resource->breadthfirst([&follow](SP<CWLSurfaceResource> surface, const Vector2D&, void*) { follow(surface); }, nullptr);
+        return moved;
+    }
+
+    bool glassDrawn(const CGlassDecoration& decoration, const PHLWINDOW& window) {
+        const auto workspace = window->m_workspace;
+        return !window->isHidden() && (!workspace || workspace->visible() || (window->m_state & WINDOW_STATE_PINNED)) && decoration.isGlassEnabled();
+    }
+
+    bool isSyncedSubsurface(const SP<CWLSurfaceResource>& resource) {
+        if (!resource->m_role || resource->m_role->role() != SURFACE_ROLE_SUBSURFACE)
+            return false;
+        const auto subsurface = static_cast<CSubsurfaceRole*>(resource->m_role.get())->m_subsurface.lock();
+        return subsurface && subsurface->m_sync;
+    }
+
+    // What the states behind this commit brought. Not Hyprland's own record of it: a dmabuf's is consumed by
+    // now, and a subsurface synced to its parent has lost all but the last. nullopt: not known.
+    std::optional<SGlobalState::SWatchedSurface::SCommitted> committedStates(const SP<CWLSurfaceResource>& resource) {
+        const auto entry = g_pGlobalState->watchedSurfaces.find(resource);
+        if (entry == g_pGlobalState->watchedSurfaces.end() || !entry->second.committedKnown)
+            return std::nullopt;
+        // a parent's commit announces a synced subsurface with nothing new; any other commit is a state of its own
+        if (entry->second.committed.empty() && !isSyncedSubsurface(resource))
+            return std::nullopt;
+
+        SGlobalState::SWatchedSurface::SCommitted all;
+        for (const auto& state : entry->second.committed) {
+            all.damage.add(state.damage);
+            all.bufferDamage.add(state.bufferDamage);
+        }
+        return all;
+    }
+
+    // That damage on the surface as drawn in `box`. Empty when it cannot be told where.
+    CRegion damageOnSurface(const SP<CWLSurfaceResource>& resource, const SP<CWLSurface>& surface, const std::optional<CBox>& box,
+                            const std::optional<SGlobalState::SWatchedSurface::SCommitted>& states) {
+        auto& current = resource->m_current;
+        // computeDamage() misplaces the damage of a rotated or cropped buffer
+        const bool cropped = current.viewport.hasSource && (current.scale != 1 || current.viewport.source != CBox{{}, current.bufferSize});
+        if (current.transform != WL_OUTPUT_TRANSFORM_NORMAL || cropped)
+            return {};
+        if (!states)
+            return surface->computeDamage(box);
+
+        // lent for Hyprland's own maths, then put back
+        auto damage       = std::exchange(current.damage, states->damage);
+        auto bufferDamage = std::exchange(current.bufferDamage, states->bufferDamage);
+        auto result       = surface->computeDamage(box);
+        current.damage       = std::move(damage);
+        current.bufferDamage = std::move(bufferDamage);
+        return result;
+    }
+
+    // PROTOCOL_REGION: a change overlapping only the non-region part of the layer can't affect the
+    // glass sample, so test against the region's own bounding box instead of the whole layer.
+    bool layerSamples(const CGlassLayerSurface& state, const PHLLS& layer, const CBox& changed) {
+        const bool region = state.resolveMaskSource() == CGlassLayerSurface::EMaskSource::PROTOCOL_REGION;
+        const auto box    = region ? state.regionBoundingBoxGlobal() : state.globalBox();
+        if (!box)
+            return false; // no region, or a popup not drawn: nothing sampled
+
+        // sampleBackground() pads whatever box it is given before blitting: a change in that margin counts too
+        const auto monitor   = layer->m_monitor.lock();
+        CBox       sampleBox = *box;
+        sampleBox.expand(GlassRenderer::SAMPLE_PADDING_PX / (monitor ? monitor->m_scale : 1.0f));
+
+        // a sample never reaches past the layer's own monitor
+        return (monitor ? sampleBox.intersection(monitor->logicalBox()) : sampleBox).overlaps(changed);
+    }
+
+    // A window glass shown in `changed` looks different: marks the layer glass drawn over it.
+    void markLayersOver(const CBox& changed) {
+        for (const auto& [_, state] : g_pGlobalState->layerSurfaces) {
+            const auto layer = state->getLayerSurface();
+            if (layer && layer->mapped() && state->liveResampleEnabled() && state->canSample(DrawOrder::EPlane::WINDOWS) && layerSamples(*state, layer, changed))
+                state->markBackgroundDirty();
+        }
+    }
+
+    // Marks every window glass that can have `changed` in its sample, each with the area it sees. A glass
+    // that changes looks different farther out than the change itself, so the glass above it, of windows and
+    // layers, is told of that too. whole: `changed` is not all that changed.
+    void markWindowGlass(const SCommit& commit, const CRegion& changed, bool whole) {
+        struct SMark {
+            CGlassDecoration* decoration;
+            PHLWINDOW         window;
+            bool              drawn;    // its glass is on screen
+            CRegion           seen;     // of the change, in this glass's sample
+            CRegion           passedOn; // what of it was already handed to the others
+        };
+        std::vector<SMark> marks;
+        for (const auto& decorationRef : g_pGlobalState->decorations) {
+            auto*      decoration = decorationRef.get();
+            const auto window     = decoration ? decoration->getOwner() : PHLWINDOW{};
+            if (!window)
+                continue;
+            // The committing surface's own tree: a window's popups/subsurfaces are its
+            // own content, not its background, regardless of tree depth.
+            const bool own = window == commit.window && !drawnTwice(window);
+            if (own || !canBeInSample(commit, *decoration, window))
+                marks.push_back({decoration, window, false, {}, {}});
+            else
+                marks.push_back({decoration, window, glassDrawn(*decoration, window), changed, {}});
+        }
+
+        // Each round hands a change one glass further up, so there are no more rounds than glasses.
+        for (size_t round = 0; round < marks.size(); ++round) {
+            bool grew = false;
+            for (auto& below : marks) {
+                // glass that is not drawn shows nothing to the ones above
+                if (!below.drawn || below.seen.empty() || below.seen.copy().subtract(below.passedOn).empty())
+                    continue;
+                below.passedOn = below.seen;
+
+                const auto shown = below.decoration->glassChangedBy(whole ? std::nullopt : std::optional(below.seen));
+                if (shown.empty())
+                    continue;
+                const SCommit glass{.window = below.window, .plane = DrawOrder::EPlane::WINDOWS, .popup = false, .damaged = CRegion(shown).getExtents()};
+                markLayersOver(glass.damaged);
+                for (auto& above : marks) {
+                    if (above.window == below.window || shown.copy().subtract(above.seen).empty() || !canBeInSample(glass, *above.decoration, above.window))
+                        continue;
+                    if (above.seen.empty())
+                        above.drawn = glassDrawn(*above.decoration, above.window);
+                    above.seen.add(shown);
+                    grew = true;
+                }
+            }
+            if (!grew)
+                break;
+        }
+
+        for (const auto& mark : marks) {
+            if (mark.seen.empty())
+                continue;
+            // a glass not drawn now would only collect areas: one whole sample is owed when it is
+            mark.decoration->markBackgroundDirty(whole || !mark.drawn ? std::nullopt : std::optional(mark.seen));
+        }
+    }
+
+    // Marks every layer glass `commit` can be in the sample of. True when one of them is drawn under the windows.
+    bool markLayerGlass(const SCommit& commit, const SP<CWLSurfaceResource>& resource) {
+        bool glassUnderWindows = false;
+        for (const auto& [_, state] : g_pGlobalState->layerSurfaces) {
+            const auto layer = state->getLayerSurface();
+            if (!layer || !layer->mapped())
+                continue;
+
+            if (!state->liveResampleEnabled())
+                continue;
+
+            // drawn after this glass: never in its sample
+            if (commit.plane && !state->canSample(*commit.plane))
+                continue;
+
+            if (!layerSamples(*state, layer, commit.damaged))
+                continue;
+
+            // what the glass draws on top is not its background
+            if (resource && state->ownsContentSurface(resource))
+                continue;
+
+            state->markBackgroundDirty();
+            glassUnderWindows = glassUnderWindows || DrawOrder::layerPlane(layer->m_layer) < DrawOrder::EPlane::WINDOWS;
+        }
+        return glassUnderWindows;
+    }
+
     void onSurfaceCommit(const SP<CWLSurfaceResource>& resource) {
         if (!g_pGlobalState || !resource)
             return;
@@ -290,8 +480,12 @@ namespace {
         if (!layersWantLive && !windowsWantLive)
             return;
 
-        // same bit Hyprland tests: commits without damage change nothing behind us
-        if (!resource->m_current.updated.bits.damage)
+        // same bit Hyprland tests: commits without damage change nothing behind us, unless
+        // they moved or unmapped something
+        CRegion    moved   = movedArea(resource);
+        const auto states  = committedStates(resource);
+        const bool damaged = states ? !states->damage.empty() || !states->bufferDamage.empty() : resource->m_current.updated.bits.damage;
+        if (!damaged && moved.empty())
             return;
 
         const auto wlSurface = CWLSurface::fromResource(resource);
@@ -311,100 +505,80 @@ namespace {
             return;
 
         // nullopt for anything Hyprland would not render (and for IME popups, which
-        // cannot be placed globally at all) — skipping is the only correct answer
+        // cannot be placed globally at all): then only the place it left has changed
         const auto box = wlSurface->getSurfaceBoxGlobal();
-        if (!box.has_value())
-            return;
+        CRegion    damage;
+        if (box && damaged) {
+            damage = damageOnSurface(resource, wlSurface, box, states);
 
-        CRegion damage = wlSurface->computeDamage(box);
+            // X11 clients draw at their own scale; only a window root carries it
+            if (viewWindow && viewWindow->backend().isX11() && viewWindow->backend().surfaceScale() != 1.f)
+                damage.scale(1.0 / viewWindow->backend().surfaceScale());
 
-        // X11 clients draw at their own scale; only a window root carries it
-        if (viewWindow && viewWindow->backend().isX11() && viewWindow->backend().surfaceScale() != 1.f)
-            damage.scale(1.0 / viewWindow->backend().surfaceScale());
+            // something has changed: anywhere, for all we know
+            if (damage.empty())
+                damage = CRegion(CBox{0.0, 0.0, box->w, box->h});
 
-        // Hyprland's damageSurface ran first and consumed a dmabuf commit's damage
-        // (accumulateBufferDamage clears it): the bit is set, so the whole surface may have changed
+            // the animated origin, not Hyprland's animation goal: it is where the
+            // content is actually drawn this frame
+            damage.translate(box->pos());
+        }
+        damage.add(moved);
         if (damage.empty())
-            damage = CRegion(CBox{0.0, 0.0, box->w, box->h});
-
-        // the animated origin, not Hyprland's animation goal: it is where the
-        // content is actually drawn this frame
-        damage.translate(box->pos());
+            return;
+        // Which glass is reached: the change as it is, or it would count on the monitor next to its own.
         const CBox damagedBox = damage.getExtents();
+        // How much of it: two logical pixels more, a region holds whole ones and scaled content is drawn filtered.
+        damage = PartialBlur::mapped(damage, {1.0, 1.0}, {0.0, 0.0}, 2.0);
+        // Hyprland's own blur, on something between the change and a glass, spreads it before the glass reads it
+        static const auto HYPRLAND_BLUR = CConfigValue<Config::BOOL>("decoration:blur:enabled");
+        if (*HYPRLAND_BLUR) {
+            float scale = 0.0f; // it counts in framebuffer pixels, widest in the layout on the smallest scale
+            for (const auto& monitor : State::monitorState()->monitors()) {
+                if (monitor && monitor->m_scale > 0.0f && (scale == 0.0f || monitor->m_scale < scale))
+                    scale = monitor->m_scale;
+            }
+            g_pHyprRenderer->expandBlurDamage(damage, scale > 0.0f ? 1.0f / scale : 1.0f);
+        }
 
         SCommit commit{.window = committingWindow, .plane = std::nullopt, .popup = false, .damaged = damagedBox};
         commit.plane = planeOf(committingWindow, resource, commit.popup);
 
-        for (const auto& [_, state] : g_pGlobalState->layerSurfaces) {
-            const auto layer = state->getLayerSurface();
-            if (!layer || !layer->mapped())
-                continue;
-
-            if (!state->liveResampleEnabled())
-                continue;
-
-            // drawn after this glass: never in its sample
-            if (commit.plane && !state->canSample(*commit.plane))
-                continue;
-
-            // PROTOCOL_REGION: a commit overlapping only the non-region part of the
-            // layer can't affect the glass sample, so test against the region's own
-            // bounding box instead of the whole layer. ALPHA_THRESHOLD/NONE unchanged.
-            const auto  monitor  = layer->m_monitor.lock();
-            const float monScale = monitor ? monitor->m_scale : 1.0f;
-            CBox sampleBox;
-            if (state->resolveMaskSource() == CGlassLayerSurface::EMaskSource::PROTOCOL_REGION) {
-                const auto regionBox = state->regionBoundingBoxGlobal();
-                if (!regionBox)
-                    continue; // no region to invalidate against
-                sampleBox = *regionBox;
-                // sampleBackground() pads whatever box it's given by
-                // SAMPLE_PADDING_PX before blitting, so the real sampled/blurred
-                // area reaches this far beyond the region box itself — without
-                // this, a commit strictly inside that margin (but outside the
-                // region) would never overlap and the stale sample would never
-                // be marked dirty.
-                sampleBox.expand(GlassRenderer::SAMPLE_PADDING_PX / monScale);
-            } else {
-                const auto glassBox = state->globalBox();
-                if (!glassBox)
-                    continue; // popup not drawn: nothing sampled
-                sampleBox = *glassBox;
-                sampleBox.expand(GlassRenderer::SAMPLE_PADDING_PX / monScale);
-            }
-
-            // a sample never reaches past the layer's own monitor
-            if (monitor)
-                sampleBox = sampleBox.intersection(monitor->logicalBox());
-            if (!sampleBox.overlaps(damagedBox))
-                continue;
-
-            // what the glass draws on top is not its background
-            if (state->ownsContentSurface(resource))
-                continue;
-
-            state->markBackgroundDirty();
-        }
+        const bool glassUnderWindows = markLayerGlass(commit, resource);
 
         // Single global switch: unlike layers, windows have no per-namespace
         // live-resample override to fall back on.
-        if (windowsWantLive) {
-            for (const auto& decorationRef : g_pGlobalState->decorations) {
-                auto* decoration = decorationRef.get();
-                if (!decoration)
-                    continue;
+        // Layer and item glass is blurred whole, so its change reaches past the commit's.
+        if (windowsWantLive)
+            markWindowGlass(commit, damage, glassUnderWindows || !g_pGlobalState->subsurfaceGlass.empty());
+    }
 
-                const auto window = decoration->getOwner();
-                // Null (destroyed) or the committing surface's own tree: a
-                // window's popups/subsurfaces are its own content, not its
-                // background, regardless of tree depth.
-                if (!window || (window == committingWindow && !drawnTwice(window)))
-                    continue;
+    void rememberState(const WP<CWLSurfaceResource>& key, const WP<SSurfaceState>& state) {
+        const auto entry = g_pGlobalState ? g_pGlobalState->watchedSurfaces.find(key) : decltype(g_pGlobalState->watchedSurfaces.end()){};
+        if (!g_pGlobalState || entry == g_pGlobalState->watchedSurfaces.end() || state.expired())
+            return;
 
-                if (canBeInSample(commit, *decoration, window))
-                    decoration->markBackgroundDirty();
-            }
+        // a synced subsurface piles them up until its parent commits
+        constexpr size_t MAX_STATES = 16;
+        auto&            watched    = entry->second;
+        if (watched.committed.size() >= MAX_STATES) {
+            watched.committed.clear();
+            watched.committedKnown = false;
         }
+        watched.committed.push_back({state, state->damage, state->bufferDamage});
+    }
+
+    void forgetAppliedStates(const WP<CWLSurfaceResource>& key) {
+        const auto entry = g_pGlobalState ? g_pGlobalState->watchedSurfaces.find(key) : decltype(g_pGlobalState->watchedSurfaces.end()){};
+        if (!g_pGlobalState || entry == g_pGlobalState->watchedSurfaces.end())
+            return;
+        auto& committed = entry->second.committed;
+        std::erase_if(committed, [](const auto& state) { return state.state.expired(); });
+        // its own commit is announced with the state just applied still first in the queue
+        const auto surface = key.lock();
+        if (surface && !committed.empty() && !isSyncedSubsurface(surface))
+            committed.erase(committed.begin());
+        entry->second.committedKnown = true;
     }
 
     void watchSurface(const SP<CWLSurfaceResource>& resource) {
@@ -428,7 +602,17 @@ namespace {
                     damageSelfSamplingWindow(surface);
                     invalidateContourOnOwnCommit(surface);
                     onSurfaceCommit(surface);
+                    forgetAppliedStates(key);
                 }
+            } catch (const std::exception& e) {
+                reportListenerException(e.what());
+            } catch (...) {
+                reportListenerException("unknown exception");
+            }
+        });
+        entry.stateCommit = resource->m_events.stateCommit.listen([key](const WP<SSurfaceState>& state) {
+            try {
+                rememberState(key, state);
             } catch (const std::exception& e) {
                 reportListenerException(e.what());
             } catch (...) {
@@ -439,8 +623,22 @@ namespace {
         // strong ref for the whole emit and the capture is by value
         entry.destroy = wlSurface->m_events.destroy.listen([key] {
             try {
-                if (g_pGlobalState)
-                    g_pGlobalState->watchedSurfaces.erase(key);
+                if (!g_pGlobalState)
+                    return;
+                const auto entry = g_pGlobalState->watchedSurfaces.find(key);
+                if (entry == g_pGlobalState->watchedSurfaces.end())
+                    return;
+                const CBox left = entry->second.drawnAt;
+                g_pGlobalState->watchedSurfaces.erase(entry);
+
+                // destroyed while drawn: what was under it shows, and no commit says so
+                if (left.empty())
+                    return;
+                const auto&   config = g_pGlobalState->config;
+                const SCommit commit{.window = nullptr, .plane = std::nullopt, .popup = false, .damaged = left};
+                markLayerGlass(commit, nullptr);
+                if (config.windowsLiveResample && **config.windowsLiveResample)
+                    markWindowGlass(commit, CRegion(left), true);
             } catch (const std::exception& e) {
                 reportListenerException(e.what());
             } catch (...) {
@@ -525,6 +723,12 @@ void BackgroundDamageObserver::markGlassAbove(const PHLWINDOW& below, std::chron
         const auto window = above ? above->getOwner() : PHLWINDOW{};
         if (window && (window != below || drawnTwice(below)) && above->sampledSince(since) && canBeInSample(commit, *above, window))
             above->resampleAfterGlassBelow();
+    }
+    for (const auto& [_, state] : g_pGlobalState->layerSurfaces) {
+        const auto layer = state->getLayerSurface();
+        if (layer && layer->mapped() && state->liveResampleEnabled() && state->sampledSince(since) &&
+            state->canSample(DrawOrder::EPlane::WINDOWS) && layerSamples(*state, layer, *box))
+            state->markBackgroundDirty();
     }
 }
 

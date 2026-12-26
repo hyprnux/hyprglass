@@ -21,6 +21,7 @@ struct SMonitorCounters {
     uint64_t windowOpaqueSkipped     = 0;
     uint64_t windowCacheHits         = 0;
     uint64_t windowCacheMisses       = 0;
+    uint64_t windowAreaResamples     = 0; // the misses that sampled and blurred only the changed area
     uint64_t windowDeferredResamples = 0;
     uint64_t windowPassDiscarded     = 0;
     uint64_t layerGlassDraws        = 0;
@@ -51,6 +52,7 @@ struct SMonitorCounters {
     float    frameGainMin           = 2.0f; // the frame in progress
     float    frameGainMax           = -1.0f;
     uint64_t blurPasses             = 0;
+    double   blurredMegapixels      = 0.0; // written by those passes, in sample texels
     double   sampledMegapixels      = 0.0;
     double   glassMegapixels        = 0.0;
 };
@@ -63,6 +65,8 @@ void recordWindowOpaqueSkipped(MONITORID monitor);
 // was dropped by simplify() before renderPass() ran.
 void recordWindowCacheHit(MONITORID monitor);
 void recordWindowCacheMiss(MONITORID monitor);
+// Among the misses: only the changed area was sampled and blurred again.
+void recordWindowAreaResample(MONITORID monitor);
 void recordWindowDeferredResample(MONITORID monitor);
 void recordWindowPassDiscarded(MONITORID monitor);
 void recordLayerGlassDraw(MONITORID monitor);
@@ -84,7 +88,8 @@ void recordContrastPass(MONITORID monitor);
 void recordContrastReadback(MONITORID monitor);
 // The gain alphas a surface draws with this frame, lowest and highest.
 void recordContrastGain(MONITORID monitor, float lowest, float highest);
-void recordBlurPasses(MONITORID monitor, uint64_t passes);
+// texels: what the passes write, all of them together.
+void recordBlurPasses(MONITORID monitor, uint64_t passes, double texels);
 // GL state found different from what Hyprland's tracker reports; rate-limited notification.
 void recordStateDesync(const char* what);
 void recordSampledPixels(MONITORID monitor, double pixels);

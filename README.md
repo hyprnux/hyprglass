@@ -543,7 +543,7 @@ An item that sends no hints, or a preset name the compositor doesn't recognize, 
 
 ### Window background cache
 
-Windows cache their sampled, blurred background and only re-sample it when something actually changed behind the window (it moved/resized, the window behind it changed, or the cache was just allocated) — the same idea as the layer `live_resample` cache above, always on.
+Windows cache their sampled, blurred background and only re-sample it when something actually changed behind the window (it moved/resized, the window behind it changed, or the cache was just allocated) — the same idea as the layer `live_resample` cache above, always on. A small change behind a window [refreshes only the part of the glass that shows it](docs/partial-blur.md).
 
 Options of the `windows` table in `hg.config`.
 

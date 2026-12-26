@@ -71,6 +71,8 @@ class CGlassLayerSurface {
     // Content below committed damage in our sample region — resample next frame
     void markBackgroundDirty();
 
+    [[nodiscard]] bool sampledSince(std::chrono::steady_clock::time_point since) const { return m_lastSampleAt >= since; }
+
     // False for content Hyprland draws after this glass, or that its x-ray snapshot never holds.
     [[nodiscard]] bool canSample(DrawOrder::EPlane plane) const;
 
@@ -127,6 +129,7 @@ class CGlassLayerSurface {
     bool         m_hasCachedSample = false;
     bool         m_backgroundDirty = false;
     std::chrono::steady_clock::time_point m_lastDirtyMark{};
+    std::chrono::steady_clock::time_point m_lastSampleAt{};
     // A mark the rate limit held back: the last change of a burst must still land.
     std::optional<std::chrono::steady_clock::time_point> m_deferredResampleAt;
 

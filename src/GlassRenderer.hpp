@@ -1,5 +1,6 @@
 #pragma once
 
+#include "PartialBlur.hpp"
 #include "PluginConfig.hpp"
 #include "SurfaceContrast.hpp"
 
@@ -151,6 +152,7 @@ struct SSampleMap {
     Vector2D uvScale{1.0, 1.0};
 
     [[nodiscard]] CBox toSample(const CBox& framebufferBox) const;
+    bool               operator==(const SSampleMap&) const = default;
 };
 
 // adaptive_mode = local: the small map of the backdrop the glass shader reads (see ContrastMeter.hpp). texture 0 = none: the
@@ -177,8 +179,28 @@ struct SAdaptiveMap {
 // `damage`. `box` is in framebuffer pixels, not the logical space boundingBox() pads in.
 [[nodiscard]] bool sampleRegionCovered(const CBox& box, const SP<Render::IFramebuffer>& source, const CRegion& damage);
 
+// area: only these texels are read, the rest of the framebuffer is left as it is; null reads them all.
 void sampleBackground(Render::CRenderContext& ctx, SP<Render::IFramebuffer>& sampleFramebuffer,
-                       SP<Render::IFramebuffer> sourceFramebuffer, CBox box, SSampleMap& outMap, int downscale = 1);
+                       SP<Render::IFramebuffer> sourceFramebuffer, CBox box, SSampleMap& outMap, int downscale = 1,
+                       const CRegion* area = nullptr);
+
+// How a style blurs its sample, in sample texels, after blur_fold.
+struct SBlur {
+    float radius     = 0.0f;
+    int   iterations = 1;
+    int   downscale  = 1;
+};
+[[nodiscard]] SBlur blurFor(const SResolveContext& resolveContext);
+
+// How far a change behind an unmasked glass over `box` (framebuffer pixels) shows, for a partial blur.
+[[nodiscard]] PartialBlur::SReach reachFor(const SResolveContext& resolveContext, const SBlur& blur, const CBox& box, float monitorScale);
+
+[[nodiscard]] PartialBlur::SGrid gridOf(const SSampleMap& map, const Vector2D& framebufferSize);
+
+// Samples and blurs only `plan` of a sample that is right everywhere else (see PartialBlur.hpp); every texel
+// it writes is what a whole blur would write there. False when nothing was written.
+bool refreshArea(Render::CRenderContext& ctx, const SP<Render::IFramebuffer>& sample, const SP<Render::IFramebuffer>& source, const CBox& box,
+                 const PartialBlur::SPlan& plan, const PartialBlur::SReach& reach, const SBlur& blur);
 
 // Draws the window's own committed surfaces over the sampled background, so the
 // blur that follows works on a mix of the desktop and the window's own content.

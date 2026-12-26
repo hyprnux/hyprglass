@@ -296,6 +296,7 @@ std::string formatStats(IPC::Socket1::eOutputFormat format) {
                 "\"subsurfaceGlassDraws\": {}, \"subsurfaceCacheHits\": {}, \"subsurfaceCacheMisses\": {}, \"subsurfaceDeferredResamples\": {}, "
                 "\"xrayCopies\": {}, \"xrayDeferredResamples\": {}, \"xrayEvictions\": {}, "
                 "\"frostRebuilds\": {}, \"contourRebuilds\": {}, \"contrastPasses\": {}, \"contrastReadbacks\": {}, \"contrastGainMin\": {:.3f}, \"contrastGainMax\": {:.3f}, \"blurPasses\": {}, "
+                "\"windowAreaResamples\": {}, \"blurredMegapixels\": {:.3f}, "
                 "\"sampledMegapixels\": {:.3f}, \"glassMegapixels\": {:.3f}, \"stageTimersAvgMicroseconds\": {{",
                 escapeJSONStrings(monitorLabel(id)), counters.frames, counters.windowGlassDraws, counters.windowOpaqueSkipped,
                 counters.windowCacheHits, counters.windowCacheMisses, counters.windowDeferredResamples, counters.windowPassDiscarded,
@@ -303,7 +304,7 @@ std::string formatStats(IPC::Socket1::eOutputFormat format) {
                 counters.subsurfaceGlassDraws, counters.subsurfaceCacheHits, counters.subsurfaceCacheMisses, counters.subsurfaceDeferredResamples,
                 counters.xrayCopies, counters.xrayDeferredResamples, counters.xrayEvictions,
                 counters.frostRebuilds, counters.contourRebuilds, counters.contrastPasses, counters.contrastReadbacks, counters.contrastGainMin,
-                counters.contrastGainMax, counters.blurPasses,
+                counters.contrastGainMax, counters.blurPasses, counters.windowAreaResamples, counters.blurredMegapixels,
                 counters.sampledMegapixels, counters.glassMegapixels);
 
             const auto& stageNanoseconds = stageNanosecondsFor(id);
@@ -334,21 +335,21 @@ std::string formatStats(IPC::Socket1::eOutputFormat format) {
         out += "  (no frames recorded yet)\n";
 
     out += std::format(
-        "\n  {:<14} {:>8} {:>10} {:>12} {:>9} {:>9} {:>10} {:>9} {:>12} {:>10} {:>10} {:>11} {:>10} {:>12} {:>11} {:>11} {:>10} {:>11} {:>11} {:>10} {:>12} {:>11} {:>11} {:>13} {:>14} {:>14}\n",
+        "\n  {:<14} {:>8} {:>10} {:>12} {:>9} {:>9} {:>10} {:>9} {:>12} {:>10} {:>10} {:>11} {:>10} {:>12} {:>11} {:>11} {:>10} {:>11} {:>11} {:>10} {:>12} {:>11} {:>11} {:>13} {:>14} {:>14} {:>9} {:>11}\n",
         "monitor", "frames", "win_draws", "opaque_skip", "win_hit", "win_miss", "win_defer", "win_disc", "layer_draws", "layer_hit",
         "layer_miss", "layer_defer", "sub_draws", "sub_hit", "sub_miss", "sub_defer", "xray_copy", "xray_defer", "xray_evict", "blur_pass",
-        "sampled_mpx", "glass_mpx", "frost_build", "contour_build", "contrast_pass", "contrast_read");
+        "sampled_mpx", "glass_mpx", "frost_build", "contour_build", "contrast_pass", "contrast_read", "win_area", "blurred_mpx");
 
     for (const auto& [id, counters] : s_counters) {
         out += std::format(
-            "  {:<14} {:>8} {:>10} {:>12} {:>9} {:>9} {:>10} {:>9} {:>12} {:>10} {:>10} {:>11} {:>10} {:>12} {:>11} {:>11} {:>10} {:>11} {:>11} {:>10} {:>12.2f} {:>11.2f} {:>11} {:>13} {:>14} {:>14}\n",
+            "  {:<14} {:>8} {:>10} {:>12} {:>9} {:>9} {:>10} {:>9} {:>12} {:>10} {:>10} {:>11} {:>10} {:>12} {:>11} {:>11} {:>10} {:>11} {:>11} {:>10} {:>12.2f} {:>11.2f} {:>11} {:>13} {:>14} {:>14} {:>9} {:>11.2f}\n",
             monitorLabel(id), counters.frames, counters.windowGlassDraws, counters.windowOpaqueSkipped, counters.windowCacheHits,
             counters.windowCacheMisses, counters.windowDeferredResamples, counters.windowPassDiscarded, counters.layerGlassDraws,
             counters.layerCacheHits, counters.layerCacheMisses, counters.layerDeferredResamples,
             counters.subsurfaceGlassDraws, counters.subsurfaceCacheHits, counters.subsurfaceCacheMisses, counters.subsurfaceDeferredResamples,
             counters.xrayCopies, counters.xrayDeferredResamples, counters.xrayEvictions,
             counters.blurPasses, counters.sampledMegapixels, counters.glassMegapixels, counters.frostRebuilds, counters.contourRebuilds,
-            counters.contrastPasses, counters.contrastReadbacks);
+            counters.contrastPasses, counters.contrastReadbacks, counters.windowAreaResamples, counters.blurredMegapixels);
 
         if (counters.frames > 0) {
             const double frames = static_cast<double>(counters.frames);
@@ -494,6 +495,10 @@ void recordWindowCacheMiss(MONITORID monitor) {
     countersFor(monitor).windowCacheMisses++;
 }
 
+void recordWindowAreaResample(MONITORID monitor) {
+    countersFor(monitor).windowAreaResamples++;
+}
+
 void recordWindowDeferredResample(MONITORID monitor) {
     countersFor(monitor).windowDeferredResamples++;
 }
@@ -568,8 +573,10 @@ void recordContrastGain(MONITORID monitor, float lowest, float highest) {
     counters.frameGainMax = std::max(counters.frameGainMax, highest);
 }
 
-void recordBlurPasses(MONITORID monitor, uint64_t passes) {
-    countersFor(monitor).blurPasses += passes;
+void recordBlurPasses(MONITORID monitor, uint64_t passes, double texels) {
+    auto& counters = countersFor(monitor);
+    counters.blurPasses += passes;
+    counters.blurredMegapixels += texels / 1'000'000.0;
 }
 
 void recordStateDesync(const char* what) {

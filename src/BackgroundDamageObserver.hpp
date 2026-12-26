@@ -23,7 +23,7 @@ namespace BackgroundDamageObserver {
     // and layer its deferred mark. Disarming the observer cancels it.
     void deferResample(std::chrono::steady_clock::time_point deadline);
 
-    // `below` changed with no commit (dim, or glass the rate limit held back): marks the window
-    // glass stacked above it that sampled since then.
+    // `below` changed with no commit (dim, or glass the rate limit held back): marks the glass
+    // drawn above it, of windows and layers, that sampled since then.
     void markGlassAbove(const PHLWINDOW& below, std::chrono::steady_clock::time_point since);
 }

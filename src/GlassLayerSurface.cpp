@@ -546,6 +546,7 @@ void CGlassLayerSurface::sampleAndRedirect(Render::CRenderContext& ctx, PHLMONIT
         m_cachedFromSnapshot   = xray;
         m_lastSceneGeneration  = currentGeneration;
         m_backgroundDirty      = false;
+        m_lastSampleAt         = std::chrono::steady_clock::now();
     } else {
         // background unchanged, reuse cached blur — skip 7 GPU operations
         Diagnostics::recordLayerCacheHit(monitorId);
