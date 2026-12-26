@@ -10,6 +10,7 @@
 #include <GLES3/gl32.h>
 #include <hyprland/src/desktop/DesktopTypes.hpp>
 #include <hyprland/src/render/Framebuffer.hpp>
+#include <hyprland/src/render/Context.hpp>
 #include <hyprland/src/helpers/math/CornerRadii.hpp>
 #include <hyprutils/math/Box.hpp>
 #include <hyprutils/math/Region.hpp>

@@ -10,6 +10,7 @@
 #include <hyprland/src/render/Renderer.hpp>
 #include <hyprland/src/desktop/view/window/WindowPresentation.hpp>
 #include <hyprland/src/helpers/math/CornerRadii.hpp>
+#include <hyprland/src/output/Damage.hpp>
 
 // CSS border-radius overlap rule: if two radii sharing an edge would sum to
 // more than that edge's length, every radius (not just that pair) shrinks by
@@ -138,7 +139,7 @@ void CGlassSubsurfaceState::sampleAndRedirect(Render::CRenderContext& ctx, PHLMO
         // would cache black. Defer to next frame; reuse the cached sample if we
         // have one, otherwise skip the redirect entirely (compositeAndRestore
         // bails via m_redirectedThisFrame).
-        g_pHyprRenderer->damageMonitor(monitor);
+        Monitor::Damage::monitor(monitor);
         Diagnostics::recordSubsurfaceDeferredResample(monitorId);
         if (!m_hasCachedSample)
             return;
@@ -191,7 +192,7 @@ void CGlassSubsurfaceState::sampleAndRedirect(Render::CRenderContext& ctx, PHLMO
     // -> composite -> next item never overlaps and reuse here is safe.
     auto& sharedFB = g_pGlobalState->sharedTempFramebuffers[monitorId];
     if (!sharedFB)
-        sharedFB = g_pHyprRenderer->createFB("hyprglass-shared-temp");
+        sharedFB = Render::renderer()->createFB("hyprglass-shared-temp");
 
     if (sharedFB->m_size.x != monitorWidth || sharedFB->m_size.y != monitorHeight || sharedFB->m_drmFormat != tempFormat)
         sharedFB->alloc(monitorWidth, monitorHeight, tempFormat);
@@ -199,16 +200,16 @@ void CGlassSubsurfaceState::sampleAndRedirect(Render::CRenderContext& ctx, PHLMO
     m_savedCurrentFB = source;
 
     ctx.m_data.currentFB = sharedFB;
-    g_pHyprOpenGL->bindFramebuffer(GL_FRAMEBUFFER, dynamic_cast<Render::GL::CGLFramebuffer*>(sharedFB.get())->getFBID());
+    Render::GL::gl()->bindFramebuffer(GL_FRAMEBUFFER, dynamic_cast<Render::GL::CGLFramebuffer*>(sharedFB.get())->getFBID());
 
     CBox clearBox = pixelBox.intersection(CBox{0.0, 0.0, static_cast<double>(monitorWidth), static_cast<double>(monitorHeight)}).noNegativeSize().round();
 
     if (std::isfinite(clearBox.x) && std::isfinite(clearBox.y) && std::isfinite(clearBox.w) && std::isfinite(clearBox.h) &&
         clearBox.w > 0.0 && clearBox.h > 0.0) {
-        g_pHyprOpenGL->scissor(ctx, clearBox, false);
+        Render::GL::gl()->scissor(ctx, clearBox, false);
         glClearColor(0.0f, 0.0f, 0.0f, 0.0f);
         glClear(GL_COLOR_BUFFER_BIT);
-        g_pHyprOpenGL->scissor(ctx, nullptr);
+        Render::GL::gl()->scissor(ctx, nullptr);
     }
 
     m_redirectedThisFrame = true;
@@ -218,7 +219,7 @@ void CGlassSubsurfaceState::compositeAndRestore(Render::CRenderContext& ctx, PHL
                                                  CRegion& transformedRegion, float alpha) {
     if (m_savedCurrentFB) {
         ctx.m_data.currentFB = m_savedCurrentFB;
-        g_pHyprOpenGL->bindFramebuffer(GL_FRAMEBUFFER, dynamic_cast<Render::GL::CGLFramebuffer*>(m_savedCurrentFB.get())->getFBID());
+        Render::GL::gl()->bindFramebuffer(GL_FRAMEBUFFER, dynamic_cast<Render::GL::CGLFramebuffer*>(m_savedCurrentFB.get())->getFBID());
         m_savedCurrentFB.reset();
     }
 
@@ -377,9 +378,9 @@ void CGlassSubsurfaceState::compositeAndRestore(Render::CRenderContext& ctx, PHL
         adaptiveMap.uvOffset = Vector2D(-measureBox[0] / measureBox[2], -measureBox[1] / measureBox[3]);
     }
     // stops once the measure is in and the gain settled. The whole monitor, as the deferred resample above
-    // does: the item box is in monitor pixels here, not in the logical space of damageBox().
+    // does: the item box is in monitor pixels here, not in the logical space of Monitor::Damage::box().
     if (gain.needsFrame)
-        g_pHyprRenderer->damageMonitor(monitor);
+        Monitor::Damage::monitor(monitor);
 
     GlassRenderer::applyGlassEffect(ctx,
                                      m_sampleFramebuffer, target,

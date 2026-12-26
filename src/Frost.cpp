@@ -4,7 +4,7 @@
 #include <hyprland/src/desktop/state/ViewState.hpp>
 #include <hyprland/src/desktop/view/window/Window.hpp>
 #include <hyprland/src/desktop/view/window/WindowPresentation.hpp>
-#include <hyprland/src/managers/fullscreen/FullscreenController.hpp>
+#include <hyprland/src/fullscreen/FullscreenController.hpp>
 #include <hyprland/src/render/Renderer.hpp>
 #include <hyprutils/math/Region.hpp>
 
@@ -55,7 +55,7 @@ float coveredFraction(const PHLWINDOW& window, const PHLMONITOR& monitor, const 
             continue;
         if (fullscreenWindow && other != fullscreenWindow && !(other->isFloating() && other->shouldRenderOverFullscreen()))
             continue;
-        if (!g_pHyprRenderer->shouldRenderWindow(other, monitor))
+        if (!other->presentation().visibleOn(monitor))
             continue;
 
         const auto box = WindowGeometry::computeWindowBox(other, monitor);

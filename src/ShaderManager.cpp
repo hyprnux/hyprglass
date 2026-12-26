@@ -18,7 +18,7 @@ std::string CShaderManager::loadShaderSource(const char* fileName) {
 
 bool CShaderManager::compileGlassProgram(SGlassProgram& glass, GlassFeatureMask features) {
     if (!glass.shader->createProgram(
-            g_pHyprOpenGL->m_shaders->TEXVERTSRC,
+            loadShaderSource("tex300.vert"),
             glassVariantSource(loadShaderSource("liquidglass.frag"), features),
             true,
             // A variant failure falls back to the default program; our notification is enough.
@@ -106,7 +106,7 @@ bool CShaderManager::compileGlassProgram(SGlassProgram& glass, GlassFeatureMask 
 
 bool CShaderManager::compileBlurShader() {
     if (!blurShader->createProgram(
-            g_pHyprOpenGL->m_shaders->TEXVERTSRC,
+            loadShaderSource("tex300.vert"),
             loadShaderSource("gaussianblur.frag"),
             true
         )) {
@@ -125,7 +125,7 @@ bool CShaderManager::compileBlurShader() {
 }
 
 bool CShaderManager::compileContourPrograms() {
-    const auto& vertex = g_pHyprOpenGL->m_shaders->TEXVERTSRC;
+    const auto& vertex = loadShaderSource("tex300.vert");
 
     // dynamic: a program the driver rejects comes back false instead of aborting the compositor
     if (!m_contour.seed->createProgram(vertex, loadShaderSource("contourseed.frag"), true, true) ||
@@ -192,7 +192,7 @@ const SContourPrograms* CShaderManager::contourPrograms() {
 
 bool CShaderManager::compileContrastReduceProgram() {
     // dynamic: a program the driver rejects comes back false instead of aborting the compositor
-    if (!m_reduce.shader->createProgram(g_pHyprOpenGL->m_shaders->TEXVERTSRC, loadShaderSource("contrastreduce.frag"), true, true))
+    if (!m_reduce.shader->createProgram(loadShaderSource("tex300.vert"), loadShaderSource("contrastreduce.frag"), true, true))
         return false;
 
     const auto program = m_reduce.shader->program();

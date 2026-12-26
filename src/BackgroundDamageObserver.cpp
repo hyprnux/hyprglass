@@ -371,22 +371,22 @@ namespace {
             return;
 
         timer->cancel();
-        if (g_pEventLoopManager)
-            g_pEventLoopManager->removeTimer(timer);
+        if (EventLoop::mgr())
+            EventLoop::mgr()->removeTimer(timer);
         timer.reset();
     }
 }
 
 void BackgroundDamageObserver::deferResample(std::chrono::steady_clock::time_point deadline) {
     // a disarmed observer has nobody owing a mark, and PLUGIN_EXIT disarms it first
-    if (!g_pGlobalState || !g_pEventLoopManager || !isEnabled())
+    if (!g_pGlobalState || !EventLoop::mgr() || !isEnabled())
         return;
 
     const auto delay = std::max(deadline - std::chrono::steady_clock::now(), std::chrono::steady_clock::duration::zero());
     auto&      timer = g_pGlobalState->deferredResampleTimer;
     if (!timer) {
-        timer = makeShared<CEventLoopTimer>(delay, [](SP<CEventLoopTimer>, void*) { flushDeferredResamples(); }, nullptr);
-        g_pEventLoopManager->addTimer(timer);
+        timer = makeShared<EventLoop::CEventLoopTimer>(delay, [](SP<EventLoop::CEventLoopTimer>, void*) { flushDeferredResamples(); }, nullptr);
+        EventLoop::mgr()->addTimer(timer);
         return;
     }
 

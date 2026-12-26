@@ -1,7 +1,7 @@
 #pragma once
 
 #include <hyprland/src/workspace/HLWorkspace.hpp>
-#include <hyprland/src/state/WorkspaceState.hpp>
+#include <hyprland/src/state/workspace/State.hpp>
 
 // Shared by CGlassLayerSurface::sampleAndRedirect and
 // CGlassDecoration::wantsBackgroundResample: a workspace slide or fade moves
@@ -12,7 +12,7 @@ namespace WorkspaceAnimation {
 // Scans every workspace of the monitor, not its active/special pointers: the
 // special pointer is already cleared while the old workspace animates away.
 [[nodiscard]] inline bool anyWorkspaceAnimating(PHLMONITOR monitor) {
-    for (const auto& ws : State::workspaceState()->workspaces()) {
+    for (const auto& ws : State::Workspace::state()->workspaces()) {
         if (ws->m_monitor != monitor)
             continue;
         if (ws->m_renderOffset->isBeingAnimated() || ws->m_alpha->isBeingAnimated())

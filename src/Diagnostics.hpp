@@ -2,6 +2,7 @@
 
 #include <hyprland/src/plugins/PluginAPI.hpp>
 #include <hyprland/src/SharedDefs.hpp>
+#include <hyprland/src/render/Context.hpp>
 
 #include <cstdint>
 

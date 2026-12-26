@@ -36,7 +36,7 @@ constexpr std::array<float, 9> FULLSCREEN_PROJECTION = {
 // into a screen-sized target, so growth stops at the field budget.
 bool ensureFramebuffer(SP<Render::IFramebuffer>& framebuffer, const char* name, int width, int height, bool growOnly) {
     if (!framebuffer)
-        framebuffer = g_pHyprRenderer->createFB(name);
+        framebuffer = Render::renderer()->createFB(name);
 
     if (growOnly) {
         const int currentWidth  = static_cast<int>(framebuffer->m_size.x);
@@ -174,30 +174,30 @@ bool CField::build(Render::CRenderContext& ctx, const SBuildKey& key, const SP<R
 
     // Each pass overwrites its whole target: a leaked scissor or stencil would leave texels
     // unwritten, blending would mix in what the shared scratch held before.
-    g_pHyprOpenGL->setCapStatus(GL_SCISSOR_TEST, false);
+    Render::GL::gl()->setCapStatus(GL_SCISSOR_TEST, false);
     if (glIsEnabled(GL_SCISSOR_TEST)) {
         glDisable(GL_SCISSOR_TEST);
         Diagnostics::recordStateDesync("scissor on before the contour passes");
     }
-    g_pHyprOpenGL->setCapStatus(GL_STENCIL_TEST, false);
+    Render::GL::gl()->setCapStatus(GL_STENCIL_TEST, false);
     if (glIsEnabled(GL_STENCIL_TEST)) {
         glDisable(GL_STENCIL_TEST);
         Diagnostics::recordStateDesync("stencil on before the contour passes");
     }
-    g_pHyprRenderer->blend(false);
-    g_pHyprOpenGL->setViewport(0, 0, plan.fieldWidth, plan.fieldHeight);
-    g_pHyprOpenGL->setActiveTexture(GL_TEXTURE0);
+    Render::renderer()->blend(false);
+    Render::GL::gl()->setViewport(0, 0, plan.fieldWidth, plan.fieldHeight);
+    Render::GL::gl()->setActiveTexture(GL_TEXTURE0);
 
     const float fieldWidth  = static_cast<float>(plan.fieldWidth);
     const float fieldHeight = static_cast<float>(plan.fieldHeight);
     const float divisor     = static_cast<float>(plan.divisor);
 
     const auto  pass = [&](const SP<CShader>& program, const SP<Render::IFramebuffer>& target, const SP<Render::IFramebuffer>& source, auto&& setUniforms) {
-        auto shader = g_pHyprOpenGL->useShader(program);
+        auto shader = Render::GL::gl()->useShader(program);
         shader->setUniformMatrix3fv(SHADER_PROJ, 1, GL_FALSE, FULLSCREEN_PROJECTION);
         setUniforms();
         glBindVertexArray(shader->getUniformLocation(SHADER_SHADER_VAO));
-        g_pHyprOpenGL->bindFramebuffer(GL_FRAMEBUFFER, framebufferId(target));
+        Render::GL::gl()->bindFramebuffer(GL_FRAMEBUFFER, framebufferId(target));
         source->getTexture()->bind();
         glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
     };
@@ -269,10 +269,10 @@ bool CField::build(Render::CRenderContext& ctx, const SBuildKey& key, const SP<R
 
     // Hand back the state blurBackground() hands back: Hyprland's blending at every element
     // boundary, the caller's framebuffer and the viewport of its own size.
-    g_pHyprRenderer->blend(true);
-    g_pHyprOpenGL->bindFramebuffer(GL_FRAMEBUFFER, framebufferId(callerFramebuffer));
+    Render::renderer()->blend(true);
+    Render::GL::gl()->bindFramebuffer(GL_FRAMEBUFFER, framebufferId(callerFramebuffer));
     glBindVertexArray(0);
-    g_pHyprOpenGL->setViewport(0, 0, static_cast<int>(callerFramebuffer->m_size.x), static_cast<int>(callerFramebuffer->m_size.y));
+    Render::GL::gl()->setViewport(0, 0, static_cast<int>(callerFramebuffer->m_size.x), static_cast<int>(callerFramebuffer->m_size.y));
 
     if (const auto monitor = ctx.m_data.pMonitor.lock())
         Diagnostics::recordContourRebuild(monitor->m_id);

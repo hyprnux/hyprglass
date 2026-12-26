@@ -148,7 +148,7 @@ bool ItemHints::init() {
         return false;
     }
 
-    if (g_api->start(g_pCompositor->m_wlDisplay) != 0) {
+    if (g_api->start(Core::compositor()->m_wlDisplay) != 0) {
         warnProtocolUnavailable("failed to create the wayland global");
         g_api = nullptr;
         return false;

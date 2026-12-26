@@ -17,10 +17,11 @@
 #include <hyprland/src/desktop/view/window/WindowPresentation.hpp>
 #include <hyprland/src/desktop/rule/windowRule/WindowRuleApplicator.hpp>
 #include <hyprland/src/desktop/state/FocusState.hpp>
-#include <hyprland/src/managers/fullscreen/FullscreenController.hpp>
+#include <hyprland/src/fullscreen/FullscreenController.hpp>
 #include <hyprland/src/render/OpenGL.hpp>
 #include <hyprland/src/render/Renderer.hpp>
 #include <hyprland/src/helpers/math/CornerRadii.hpp>
+#include <hyprland/src/output/Damage.hpp>
 
 CGlassDecoration::CGlassDecoration(PHLWINDOW window)
     : IHyprWindowDecoration(window), m_window(window) {
@@ -127,7 +128,7 @@ static void damageGlassBox(const PHLWINDOW& window) {
         return;
 
     if (const auto box = WindowGeometry::computePaddedGlobalBox(window, 0.0f))
-        g_pHyprRenderer->damageBox(*box);
+        Monitor::Damage::box(*box);
 }
 
 void CGlassDecoration::damageFocusLight() {
@@ -140,7 +141,7 @@ void CGlassDecoration::damageFrost() {
 
 void CGlassDecoration::onActiveWindowChanged(const PHLWINDOW& activeWindow) {
     // A closing last window is announced as active with focus already cleared.
-    const auto focus  = Desktop::focusState();
+    const auto& focus  = Desktop::focusState();
     const bool active = activeWindow && ownsWindow(activeWindow) && focus && focus->window() == activeWindow;
     if (active == m_focusLightTarget)
         return;
@@ -284,7 +285,7 @@ void CGlassDecoration::queueGlassPass(Render::CRenderContext& ctx, float alpha, 
     // pass renders into a work buffer cleared to transparent, so there is nothing to
     // sample. A plugin's own redirect around renderWindow still receives it.
     const auto windowPass = g_pGlobalState->dedupe.windowPass;
-    (windowPass ? *windowPass : g_pHyprRenderer->currentPass(ctx)).add(makeUnique<CGlassPassElement>(data));
+    (windowPass ? *windowPass : Render::renderer()->currentPass(ctx)).add(makeUnique<CGlassPassElement>(data));
 }
 
 // Render-order fingerprint: fold this window's identity/geometry/alpha into
@@ -550,7 +551,7 @@ void CGlassDecoration::renderPass(Render::CRenderContext& ctx, PHLMONITOR monito
         const auto now = std::chrono::steady_clock::now();
         // window.active normally got here first; this catches the window's first
         // frame (and any missed change) without a fade
-        const auto focus  = Desktop::focusState();
+        const auto& focus  = Desktop::focusState();
         const bool active = focus && focus->window() == window;
         if (active != m_focusLightTarget) {
             m_focusLightTarget    = active;
@@ -700,7 +701,7 @@ void CGlassDecoration::updateWindow(PHLWINDOW) {
     // A plugin may replay this mid-render under substituted geometry. The render
     // context is active exactly between begin() and finishRender(). Above the
     // m_last* store, so the next real update bumps.
-    if (g_pHyprRenderer->context().active())
+    if (Render::renderer()->context().active())
         return;
 
     damageEntire();
@@ -747,8 +748,8 @@ void CGlassDecoration::damageEntire() {
     const auto box = WindowGeometry::computePaddedGlobalBox(window, GlassRenderer::SAMPLE_PADDING_PX);
     if (!box)
         return;
-
-    g_pHyprRenderer->damageBox(*box);
+  
+    Monitor::Damage::box(*box);
 }
 
 eDecorationLayer CGlassDecoration::getDecorationLayer() {

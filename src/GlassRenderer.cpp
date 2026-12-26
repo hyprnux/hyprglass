@@ -213,7 +213,7 @@ void sampleBackground(Render::CRenderContext& ctx, SP<Render::IFramebuffer>& sam
     int sampleHeight = map.height;
 
     if (!sampleFramebuffer)
-        sampleFramebuffer = g_pHyprRenderer->createFB("hyprglass-sample");
+        sampleFramebuffer = Render::renderer()->createFB("hyprglass-sample");
 
     // the format follows the monitor framebuffer, which changes with cm/bitdepth
     if (sampleFramebuffer->m_size.x != sampleWidth || sampleFramebuffer->m_size.y != sampleHeight ||
@@ -252,7 +252,7 @@ void sampleBackground(Render::CRenderContext& ctx, SP<Render::IFramebuffer>& sam
     // The render pass scissors each element to its damage region.
     // That scissor state leaks here and clips glBlitFramebuffer on the
     // DRAW framebuffer, causing partial writes and stale noise artifacts.
-    g_pHyprOpenGL->setCapStatus(GL_SCISSOR_TEST, false);
+    Render::GL::gl()->setCapStatus(GL_SCISSOR_TEST, false);
     // the tracker skips glDisable when it believes the test is already off
     if (glIsEnabled(GL_SCISSOR_TEST)) {
         glDisable(GL_SCISSOR_TEST);
@@ -264,13 +264,13 @@ void sampleBackground(Render::CRenderContext& ctx, SP<Render::IFramebuffer>& sam
     // would otherwise leave uninitialized GPU memory (pink artifacts) outside
     // the blit; a full-rect blit overwrites every texel, so the clear is redundant.
     if (destinationClamped) {
-        g_pHyprOpenGL->bindFramebuffer(GL_FRAMEBUFFER, fbId(sampleFramebuffer));
+        Render::GL::gl()->bindFramebuffer(GL_FRAMEBUFFER, fbId(sampleFramebuffer));
         glClearColor(0.0f, 0.0f, 0.0f, 0.0f);
         glClear(GL_COLOR_BUFFER_BIT);
     }
 
-    g_pHyprOpenGL->bindFramebuffer(GL_READ_FRAMEBUFFER, fbId(sourceFramebuffer));
-    g_pHyprOpenGL->bindFramebuffer(GL_DRAW_FRAMEBUFFER, fbId(sampleFramebuffer));
+    Render::GL::gl()->bindFramebuffer(GL_READ_FRAMEBUFFER, fbId(sourceFramebuffer));
+    Render::GL::gl()->bindFramebuffer(GL_DRAW_FRAMEBUFFER, fbId(sampleFramebuffer));
     glBlitFramebuffer(srcX0, srcY0, srcX1, srcY1,
                       dstX0, dstY0, dstX1, dstY1,
                       GL_COLOR_BUFFER_BIT, GL_LINEAR);
@@ -305,17 +305,17 @@ void blendOwnContent(Render::CRenderContext& ctx, SP<Render::IFramebuffer>& samp
     // Declared before the framebuffer/draw-state guards so it runs last.
     // By then currentFB and the GL framebuffer binding have been restored.
     const Hyprutils::Utils::CScopeGuard restoreGLState([&] {
-        g_pHyprOpenGL->scissor(ctx, nullptr);
+        Render::GL::gl()->scissor(ctx, nullptr);
         if (const auto& restored = renderData.currentFB)
-            g_pHyprOpenGL->setViewport(0, 0, static_cast<int>(restored->m_size.x), static_cast<int>(restored->m_size.y));
+            Render::GL::gl()->setViewport(0, 0, static_cast<int>(restored->m_size.x), static_cast<int>(restored->m_size.y));
     });
 
-    Render::GL::CFramebufferBindingGuard bindings{g_pHyprRenderer->glBackend()};
+    Render::GL::CFramebufferBindingGuard bindings{Render::renderer()->glBackend()};
     auto state = ctx.saveDrawState();
-    g_pHyprRenderer->bindFB(ctx, sampleFramebuffer);
+    Render::renderer()->bindFB(ctx, sampleFramebuffer);
 
     renderData.fbSize = fbSize;
-    g_pHyprRenderer->setProjectionType(ctx, Render::RPT_EXPORT);
+    Render::renderer()->setProjectionType(ctx, Render::RPT_EXPORT);
     // our boxes and damage rects are sample-framebuffer pixels, not monitor space
     renderData.transformDamage = false;
     // an overview plugin's modifier would otherwise be applied a second time
@@ -328,10 +328,10 @@ void blendOwnContent(Render::CRenderContext& ctx, SP<Render::IFramebuffer>& samp
     if (window->m_ruleApplicator && window->m_ruleApplicator->RGBX().valueOrDefault())
         renderData.currentWindow = window;
 
-    g_pHyprOpenGL->setViewport(0, 0, static_cast<int>(fbSize.x), static_cast<int>(fbSize.y));
+    Render::GL::gl()->setViewport(0, 0, static_cast<int>(fbSize.x), static_cast<int>(fbSize.y));
     // Premultiplied source-over. Not restored afterwards: m_blend is private, and every
     // element boundary already leaves blending on with this same function.
-    g_pHyprRenderer->blend(true);
+    Render::renderer()->blend(true);
 
     // Must be non-empty: renderTextureInternal drops empty damage, and an empty
     // region here makes Hyprland substitute its own, which is in monitor space.
@@ -384,7 +384,7 @@ void blendOwnContent(Render::CRenderContext& ctx, SP<Render::IFramebuffer>& samp
                 renderData.primarySurfaceUVBottomRight = Vector2D(-1, -1);
             }
 
-            g_pHyprRenderer->draw(ctx, CTexPassElement::SRenderData{
+            Render::renderer()->draw(ctx, CTexPassElement::SRenderData{
                 .tex           = texture,
                 .box           = map.toSample(framebufferBox),
                 .a             = amount,
@@ -421,7 +421,7 @@ void blurBackground(Render::CRenderContext& ctx, SP<Render::IFramebuffer> sample
 
     auto& blurTempFramebuffer = temporaryFramebuffer ? *temporaryFramebuffer : g_pGlobalState->blurTempFramebuffer;
     if (!blurTempFramebuffer)
-        blurTempFramebuffer = g_pHyprRenderer->createFB("hyprglass-blur-temp");
+        blurTempFramebuffer = Render::renderer()->createFB("hyprglass-blur-temp");
 
     if (blurTempFramebuffer->m_size.x != width || blurTempFramebuffer->m_size.y != height ||
         blurTempFramebuffer->m_drmFormat != sampleFramebuffer->m_drmFormat)
@@ -443,35 +443,35 @@ void blurBackground(Render::CRenderContext& ctx, SP<Render::IFramebuffer> sample
 
     // Each pass overwrites its whole target: blending would mix in the temp FBO's
     // previous contents, a leaked scissor or stencil would leave texels unwritten.
-    g_pHyprRenderer->blend(false);
+    Render::renderer()->blend(false);
     if (glIsEnabled(GL_SCISSOR_TEST)) {
         glDisable(GL_SCISSOR_TEST);
         Diagnostics::recordStateDesync("scissor on before the blur passes");
     }
-    g_pHyprOpenGL->setCapStatus(GL_STENCIL_TEST, false);
+    Render::GL::gl()->setCapStatus(GL_STENCIL_TEST, false);
     if (glIsEnabled(GL_STENCIL_TEST)) {
         glDisable(GL_STENCIL_TEST);
         Diagnostics::recordStateDesync("stencil on before the blur passes");
     }
 
-    auto shader = g_pHyprOpenGL->useShader(shaderManager.blurShader);
+    auto shader = Render::GL::gl()->useShader(shaderManager.blurShader);
     shader->setUniformMatrix3fv(SHADER_PROJ, 1, GL_FALSE, FULLSCREEN_PROJECTION);
     shader->setUniformInt(SHADER_TEX, 0);
     glUniform1f(blurUniforms.radius, radius);
     glBindVertexArray(shader->getUniformLocation(SHADER_SHADER_VAO));
-    g_pHyprOpenGL->setViewport(0, 0, width, height);
-    g_pHyprOpenGL->setActiveTexture(GL_TEXTURE0);
+    Render::GL::gl()->setViewport(0, 0, width, height);
+    Render::GL::gl()->setActiveTexture(GL_TEXTURE0);
 
     // Ping-pong at full resolution: sampleFramebuffer ↔ blurTempFramebuffer
     for (int iteration = 0; iteration < iterations; iteration++) {
         // Horizontal pass: sampleFramebuffer → blurTempFramebuffer
-        g_pHyprOpenGL->bindFramebuffer(GL_FRAMEBUFFER, fbId(blurTempFramebuffer));
+        Render::GL::gl()->bindFramebuffer(GL_FRAMEBUFFER, fbId(blurTempFramebuffer));
         sampleFramebuffer->getTexture()->bind();
         glUniform2f(blurUniforms.direction, 1.0f / width, 0.0f);
         glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
 
         // Vertical pass: blurTempFramebuffer → sampleFramebuffer
-        g_pHyprOpenGL->bindFramebuffer(GL_FRAMEBUFFER, fbId(sampleFramebuffer));
+        Render::GL::gl()->bindFramebuffer(GL_FRAMEBUFFER, fbId(sampleFramebuffer));
         blurTempFramebuffer->getTexture()->bind();
         glUniform2f(blurUniforms.direction, 0.0f, 1.0f / height);
         glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
@@ -479,10 +479,10 @@ void blurBackground(Render::CRenderContext& ctx, SP<Render::IFramebuffer> sample
 
     // Restore caller's GL state without querying (avoids pipeline stalls).
     // The viewport must match the re-bound framebuffer's own size.
-    g_pHyprRenderer->blend(true); // Hyprland's state at every element boundary
-    g_pHyprOpenGL->bindFramebuffer(GL_FRAMEBUFFER, fbId(callerFramebuffer));
+    Render::renderer()->blend(true); // Hyprland's state at every element boundary
+    Render::GL::gl()->bindFramebuffer(GL_FRAMEBUFFER, fbId(callerFramebuffer));
     glBindVertexArray(0);
-    g_pHyprOpenGL->setViewport(0, 0,
+    Render::GL::gl()->setViewport(0, 0,
         static_cast<int>(callerFramebuffer->m_size.x),
         static_cast<int>(callerFramebuffer->m_size.y));
 }
@@ -501,7 +501,7 @@ bool buildFrostCopy(Render::CRenderContext& ctx, const SP<Render::IFramebuffer>&
         return false;
 
     if (!copy)
-        copy = g_pHyprRenderer->createFB("hyprglass-frost");
+        copy = Render::renderer()->createFB("hyprglass-frost");
     if (copy->m_size.x != width || copy->m_size.y != height || copy->m_drmFormat != sample->m_drmFormat)
         copy->alloc(width, height, sample->m_drmFormat);
 
@@ -512,20 +512,20 @@ bool buildFrostCopy(Render::CRenderContext& ctx, const SP<Render::IFramebuffer>&
     }
 
     // same as the sample blit: the render pass's damage scissor would clip it
-    g_pHyprOpenGL->setCapStatus(GL_SCISSOR_TEST, false);
+    Render::GL::gl()->setCapStatus(GL_SCISSOR_TEST, false);
     if (glIsEnabled(GL_SCISSOR_TEST)) {
         glDisable(GL_SCISSOR_TEST);
         Diagnostics::recordStateDesync("scissor on before the frost blit");
     }
 
-    g_pHyprOpenGL->bindFramebuffer(GL_READ_FRAMEBUFFER, fbId(sample));
-    g_pHyprOpenGL->bindFramebuffer(GL_DRAW_FRAMEBUFFER, fbId(copy));
+    Render::GL::gl()->bindFramebuffer(GL_READ_FRAMEBUFFER, fbId(sample));
+    Render::GL::gl()->bindFramebuffer(GL_DRAW_FRAMEBUFFER, fbId(copy));
     glBlitFramebuffer(0, 0, sampleWidth, sampleHeight, 0, 0, width, height, GL_COLOR_BUFFER_BIT, GL_LINEAR);
 
     blurBackground(ctx, copy, radius, iterations, callerFramebuffer, &temporary);
 
     // blurBackground() returns without binding when it has nothing to blur
-    g_pHyprOpenGL->bindFramebuffer(GL_FRAMEBUFFER, fbId(callerFramebuffer));
+    Render::GL::gl()->bindFramebuffer(GL_FRAMEBUFFER, fbId(callerFramebuffer));
     return true;
 }
 
@@ -580,37 +580,37 @@ void applyGlassEffect(Render::CRenderContext& ctx,
     const bool  contoured = wantsContour && (program.features & GLASS_FEATURE_CONTOUR);
 
     // No transform: the pass is drawn unrotated, as Hyprland's own elements project their boxes.
-    Mat3x3 glMatrix = g_pHyprRenderer->projectBoxToTarget(ctx, box);
+    Mat3x3 glMatrix = Render::renderer()->projectBoxToTarget(ctx, box);
     auto texture    = sampleFramebuffer->getTexture();
 
     glMatrix.transpose();
 
-    g_pHyprOpenGL->bindFramebuffer(GL_FRAMEBUFFER, fbId(targetFramebuffer));
-    g_pHyprOpenGL->setActiveTexture(GL_TEXTURE0);
+    Render::GL::gl()->bindFramebuffer(GL_FRAMEBUFFER, fbId(targetFramebuffer));
+    Render::GL::gl()->setActiveTexture(GL_TEXTURE0);
     texture->bind();
 
     if (frosted) {
-        g_pHyprOpenGL->setActiveTexture(GL_TEXTURE0 + FROST_TEXTURE_UNIT);
+        Render::GL::gl()->setActiveTexture(GL_TEXTURE0 + FROST_TEXTURE_UNIT);
         frost->copy->getTexture()->bind();
-        g_pHyprOpenGL->setActiveTexture(GL_TEXTURE0);
+        Render::GL::gl()->setActiveTexture(GL_TEXTURE0);
     }
 
     if (contoured) {
-        g_pHyprOpenGL->setActiveTexture(GL_TEXTURE0 + CONTOUR_TEXTURE_UNIT);
+        Render::GL::gl()->setActiveTexture(GL_TEXTURE0 + CONTOUR_TEXTURE_UNIT);
         glBindTexture(GL_TEXTURE_2D, mask->contourTextureId);
-        g_pHyprOpenGL->setActiveTexture(GL_TEXTURE0);
+        Render::GL::gl()->setActiveTexture(GL_TEXTURE0);
     }
 
     // Layers only: bind the temp FBO texture (rendered surface) on texture unit 1.
     // The shader samples it to mask glass to visible content and composite surface on top.
     // Windows pass mask=nullptr so this block is skipped.
     if (mask && mask->textureId != 0) {
-        g_pHyprOpenGL->setActiveTexture(GL_TEXTURE1);
+        Render::GL::gl()->setActiveTexture(GL_TEXTURE1);
         glBindTexture(mask->target, mask->textureId);
-        g_pHyprOpenGL->setActiveTexture(GL_TEXTURE0);
+        Render::GL::gl()->setActiveTexture(GL_TEXTURE0);
     }
 
-    auto shader = g_pHyprOpenGL->useShader(program.shader);
+    auto shader = Render::GL::gl()->useShader(program.shader);
 
     shader->setUniformMatrix3fv(SHADER_PROJ, 1, GL_FALSE, glMatrix.getMatrix());
     shader->setUniformInt(SHADER_TEX, 0);
@@ -730,9 +730,9 @@ void applyGlassEffect(Render::CRenderContext& ctx,
 
     // adaptive_mode = local: the map on its own unit; every draw says whether it is used, the program keeps its uniforms
     if (mapped) {
-        g_pHyprOpenGL->setActiveTexture(GL_TEXTURE0 + ADAPTIVE_MAP_TEXTURE_UNIT);
+        Render::GL::gl()->setActiveTexture(GL_TEXTURE0 + ADAPTIVE_MAP_TEXTURE_UNIT);
         glBindTexture(GL_TEXTURE_2D, adaptiveMap->texture);
-        g_pHyprOpenGL->setActiveTexture(GL_TEXTURE0);
+        Render::GL::gl()->setActiveTexture(GL_TEXTURE0);
         glUniform1i(uniforms.adaptiveLocal, 1);
         glUniform1i(uniforms.adaptiveMap, ADAPTIVE_MAP_TEXTURE_UNIT);
         glUniform2f(uniforms.adaptiveMapSize, static_cast<float>(adaptiveMap->width), static_cast<float>(adaptiveMap->height));
@@ -806,9 +806,9 @@ void applyGlassEffect(Render::CRenderContext& ctx,
     // subset of) already covers every pixel we're visible at, so scissoring to the damage
     // clips no pixel that would otherwise reach the screen.
     CBox damageExtents = ctx.m_data.damage.copy().intersect(box).getExtents();
-    g_pHyprOpenGL->scissor(ctx, damageExtents.w > 0 && damageExtents.h > 0 ? damageExtents : box, ctx.m_data.transformDamage);
+    Render::GL::gl()->scissor(ctx, damageExtents.w > 0 && damageExtents.h > 0 ? damageExtents : box, ctx.m_data.transformDamage);
     glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
-    g_pHyprOpenGL->scissor(ctx, nullptr);
+    Render::GL::gl()->scissor(ctx, nullptr);
 }
 
 } // namespace GlassRenderer

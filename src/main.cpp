@@ -25,12 +25,12 @@
 #include <hyprland/src/workspace/HLWorkspace.hpp>
 #include <hyprland/src/desktop/view/LayerSurface.hpp>
 #include <hyprland/src/state/MonitorState.hpp>
-#include <hyprland/src/state/WorkspaceState.hpp>
+#include <hyprland/src/state/workspace/State.hpp>
 #include <hyprland/src/desktop/view/Popup.hpp>
 #include <hyprland/src/desktop/view/WLSurface.hpp>
 #include <hyprland/src/helpers/time/Time.hpp>
-#include <hyprland/src/managers/SessionLockManager.hpp>
-#include <hyprland/src/managers/fullscreen/FullscreenController.hpp>
+#include <hyprland/src/sessionLock/SessionLockManager.hpp>
+#include <hyprland/src/fullscreen/FullscreenController.hpp>
 #include <hyprland/src/plugins/PluginAPI.hpp>
 #include <hyprland/src/render/Renderer.hpp>
 #include <hyprland/src/render/pass/Pass.hpp>
@@ -40,6 +40,7 @@
 #include <hyprland/src/config/supplementary/propRefresher/PropRefresher.hpp>
 #include <hyprland/src/debug/log/Logger.hpp>
 #include <hyprland/src/event/EventBus.hpp>
+#include <hyprland/src/output/Damage.hpp>
 #include <hyprutils/utils/ScopeGuard.hpp>
 
 #include <algorithm>
@@ -62,7 +63,7 @@ static void clearLayerGlassOnClose(PHLLS layerSurface) {
     });
 
     if (auto monitor = layerSurface->m_monitor.lock())
-        g_pHyprRenderer->damageMonitor(monitor);
+        Monitor::Damage::monitor(monitor);
 }
 
 static void onMonitorGone(PHLMONITOR monitor) {
@@ -167,7 +168,7 @@ static void foldUndecoratedWindow(Render::CRenderContext& ctx, const PHLWINDOW& 
 // Every special workspace with alpha left gets its own pass over the same window
 // list, and no render stage names the workspace a pass is drawing.
 static bool otherSpecialWorkspaceVisible(const PHLWORKSPACE& workspace) {
-    for (const auto& ref : State::workspaceState()->workspaces()) {
+    for (const auto& ref : State::Workspace::state()->workspaces()) {
         const auto other = ref.lock();
         if (!other || other == workspace || other->type() != Workspace::eWorkspaceType::SPECIAL)
             continue;
@@ -183,7 +184,7 @@ static bool otherSpecialWorkspaceVisible(const PHLWORKSPACE& workspace) {
 // unclear — a wrong true drops a window for a frame.
 // Caller established: real monitor pass, not a snapshot, and !isFullscreen(window).
 // The fullscreen-window lookup gates the clauses that walk state
-// (isFadingOutUnderFullscreen, shouldRenderOverFullscreen, shouldRenderWindow),
+// (isFadingOutUnderFullscreen, shouldRenderOverFullscreen, CWindowPresentation.visibleOn),
 // so an ordinary window render pays member loads and that one lookup.
 static bool isRedundantCopy(const PHLWINDOW& window, const PHLMONITOR& monitor) {
     const auto& dedupe = g_pGlobalState->dedupe;
@@ -234,13 +235,13 @@ static bool isRedundantCopy(const PHLWINDOW& window, const PHLMONITOR& monitor) 
     if (window->presentation().alphaValue(Desktop::View::WINDOW_ALPHA_FADE) * window->presentation().alphaValue(Desktop::View::WINDOW_ALPHA_FULLSCREEN) == 0.f)
         return false;
 
-    return g_pHyprRenderer->shouldRenderWindow(window, monitor);
+    return window->presentation().visibleOn(monitor);
 }
 
 static void beginWindowRender(Render::CRenderContext& ctx) {
     // Before any early return: snapshots and foreign renders queue their glass
     // into the pass they render, and before the dedupe redirect below.
-    g_pGlobalState->dedupe.windowPass = &g_pHyprRenderer->currentPass(ctx);
+    g_pGlobalState->dedupe.windowPass = &Render::renderer()->currentPass(ctx);
 
     // the real monitor pass only: overview/screencopy framebuffers and snapshots
     // render the window once and have no scene behind to sample
@@ -270,7 +271,7 @@ static void beginWindowRender(Render::CRenderContext& ctx) {
         // whole copy, popups included. Our own glass is skipped in queueGlassPass.
         else if (!dedupe.guard && isRedundantCopy(window, monitor)) {
             dedupe.sink.clear();
-            dedupe.guard = g_pHyprRenderer->redirectPass(ctx, &dedupe.sink);
+            dedupe.guard = Render::renderer()->redirectPass(ctx, &dedupe.sink);
             dedupe.dropped.push_back(window.get());
         }
     }
@@ -431,7 +432,7 @@ static bool layerSkippedForLock(const PHLLS& layerSurface, bool lockscreen) {
     if (lockscreen)
         return !aboveLock;
 
-    return aboveLock && g_pSessionLockManager && g_pSessionLockManager->isSessionLocked();
+    return aboveLock && SessionLock::mgr() && SessionLock::mgr()->isSessionLocked();
 }
 
 // Frees the contour fields of layers no longer drawn with contour, or every field with
@@ -558,7 +559,7 @@ static void hkRenderLayer(Render::IHyprRenderer* thisptr, Render::CRenderContext
 
         // Pre-surface: sample+blur background, redirect currentFB → temp FBO
         CGlassLayerPassElement::SGlassLayerPassData preData{state, alpha, xray};
-        g_pHyprRenderer->currentPass(ctx).add(makeUnique<CGlassLayerPassElement>(preData));
+        Render::renderer()->currentPass(ctx).add(makeUnique<CGlassLayerPassElement>(preData));
 
         const bool manageBlur = config.layersManageBlur && **config.layersManageBlur;
         std::optional<SLayerBlurSuppression> blurSuppression;
@@ -575,7 +576,7 @@ static void hkRenderLayer(Render::IHyprRenderer* thisptr, Render::CRenderContext
 
         // Post-surface: restore currentFB, apply glass masked by temp FBO alpha, blit surface
         CGlassLayerCompositeElement::SGlassLayerCompositeData postData{state, alpha, maskSource};
-        g_pHyprRenderer->currentPass(ctx).add(makeUnique<CGlassLayerCompositeElement>(postData));
+        Render::renderer()->currentPass(ctx).add(makeUnique<CGlassLayerCompositeElement>(postData));
 
         state->damageIfMoved();
         return;
@@ -710,7 +711,7 @@ static void hkRenderPassAdd(Render::CRenderPass* pass, UP<IPassElement>&& el) {
     // or one with its own render modifier already set) must not create or
     // touch any of our per-surface state either. The hook gets no ctx, but the
     // renderer's context is the only one, snapshots included.
-    if (RenderGuards::shouldSkipGlass(g_pHyprRenderer->context())) {
+    if (RenderGuards::shouldSkipGlass(Render::renderer()->context())) {
         callOriginalRenderPassAdd(pass, std::move(el));
         return;
     }
@@ -849,8 +850,8 @@ static void ensureShadowsForWindowGlass() {
 
 // Deferred so the value is never written inside a config reload or a render pass
 void scheduleShadowsForWindowGlass() {
-    if (g_pGlobalState && g_pEventLoopManager)
-        g_pGlobalState->shadowFixLock = g_pEventLoopManager->doLaterLock([] { ensureShadowsForWindowGlass(); });
+    if (g_pGlobalState && EventLoop::mgr())
+        g_pGlobalState->shadowFixLock = EventLoop::mgr()->doLaterLock([] { ensureShadowsForWindowGlass(); });
 }
 
 // ── Hook target resolution ───────────────────────────────────────────────────
@@ -1124,7 +1125,7 @@ APICALL EXPORT void PLUGIN_EXIT() {
     g_pGlobalState->dedupe.reset();
 
     // Outside a render the context pass is empty: defence in depth only.
-    auto& pass = g_pHyprRenderer->context().m_pass;
+    auto& pass = Render::renderer()->context().m_pass;
     pass.removeAllOfType("CGlassPassElement");
     pass.removeAllOfType("CGlassLayerPassElement");
     pass.removeAllOfType("CGlassLayerCompositeElement");

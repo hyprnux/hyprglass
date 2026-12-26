@@ -98,12 +98,12 @@ void queueXraySnapshot(Render::CRenderContext& ctx) {
     if (!matchesFrame(snapshot.framebuffer, source)) {
         snapshot.valid.clear();
         if (!snapshot.framebuffer)
-            snapshot.framebuffer = g_pHyprRenderer->createFB("hyprglass-xray");
+            snapshot.framebuffer = Render::renderer()->createFB("hyprglass-xray");
         if (!snapshot.framebuffer->alloc(static_cast<int>(source->m_size.x), static_cast<int>(source->m_size.y), source->m_drmFormat))
             return;
     }
 
-    g_pHyprRenderer->currentPass(ctx).add(makeUnique<CGlassSnapshotElement>());
+    Render::renderer()->currentPass(ctx).add(makeUnique<CGlassSnapshotElement>());
 }
 
 SP<Render::IFramebuffer> xraySnapshotCovering(PHLMONITOR monitor, const SP<Render::IFramebuffer>& frame, const CBox& box) {
@@ -151,15 +151,15 @@ std::vector<UP<IPassElement>> CGlassSnapshotElement::draw(Render::CRenderContext
         return {};
 
     // The pass scissors each element to its damage, which would clip the blit.
-    g_pHyprOpenGL->setCapStatus(GL_SCISSOR_TEST, false);
+    Render::GL::gl()->setCapStatus(GL_SCISSOR_TEST, false);
     // the tracker skips glDisable when it believes the test is already off
     if (glIsEnabled(GL_SCISSOR_TEST)) {
         glDisable(GL_SCISSOR_TEST);
         Diagnostics::recordStateDesync("scissor on before the x-ray copy");
     }
 
-    g_pHyprOpenGL->bindFramebuffer(GL_READ_FRAMEBUFFER, *sourceId);
-    g_pHyprOpenGL->bindFramebuffer(GL_DRAW_FRAMEBUFFER, *snapshotId);
+    Render::GL::gl()->bindFramebuffer(GL_READ_FRAMEBUFFER, *sourceId);
+    Render::GL::gl()->bindFramebuffer(GL_DRAW_FRAMEBUFFER, *snapshotId);
     for (const auto& rect : copied.getRects())
         glBlitFramebuffer(rect.x1, rect.y1, rect.x2, rect.y2, rect.x1, rect.y1, rect.x2, rect.y2, GL_COLOR_BUFFER_BIT, GL_NEAREST);
 
