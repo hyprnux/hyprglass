@@ -143,6 +143,7 @@ struct SGlobalState {
     struct SRenderFingerprint {
         size_t runningHash = 0;
         size_t lastHash    = 0;
+        bool   sceneDrawn  = false; // the frame ran its window pass, so the hash is whole
     };
     std::unordered_map<MONITORID, SRenderFingerprint> renderFingerprints;
 

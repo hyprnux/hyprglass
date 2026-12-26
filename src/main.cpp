@@ -330,7 +330,11 @@ static void onRenderStage(const Event::SRenderStageEvent event) {
         case RENDER_POST_WINDOW: endWindowRender(); break;
         // defensive: both stages are past the last renderWindow of the frame, so
         // a leaked guard is released and the sink drops its buffer references
-        case RENDER_POST_WINDOWS: g_pGlobalState->dedupe.resetEpoch(); break;
+        case RENDER_POST_WINDOWS:
+            g_pGlobalState->dedupe.resetEpoch();
+            if (event.monitor && event.context && !RenderGuards::isForeignRender(event.context->get()))
+                g_pGlobalState->renderFingerprints[event.monitor->m_id].sceneDrawn = true;
+            break;
         case RENDER_POST: g_pGlobalState->dedupe.reset(); break;
         default: break;
     }
@@ -992,6 +996,7 @@ APICALL EXPORT PLUGIN_DESCRIPTION_INFO PLUGIN_INIT(HANDLE handle) {
             if (const auto monitor = event.monitor) {
                 auto& fingerprint       = g_pGlobalState->renderFingerprints[monitor->m_id];
                 fingerprint.runningHash = 0;
+                fingerprint.sceneDrawn  = false;
                 foldFadeouts(monitor, fingerprint.runningHash);
                 foldLayersBelowWindows(monitor, fingerprint.runningHash);
                 // drawn under a special workspace's windows, and faded with no commit
@@ -1006,7 +1011,9 @@ APICALL EXPORT PLUGIN_DESCRIPTION_INFO PLUGIN_INIT(HANDLE handle) {
             if (!monitor)
                 return;
             auto& fingerprint = g_pGlobalState->renderFingerprints[monitor->m_id];
-            if (fingerprint.runningHash == fingerprint.lastHash)
+            // A frame asked for with no damage (a bare frame callback) draws no window: its
+            // hash says nothing about the scene, and comparing it would re-blur the monitor.
+            if (!fingerprint.sceneDrawn || fingerprint.runningHash == fingerprint.lastHash)
                 return;
             g_pGlobalState->bumpSceneGeneration(monitor);
             fingerprint.lastHash = fingerprint.runningHash;
