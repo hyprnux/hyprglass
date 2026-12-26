@@ -7,6 +7,7 @@
 
 #include <chrono>
 #include <optional>
+#include <unordered_map>
 #include <hyprland/src/desktop/view/window/Window.hpp>
 #include <hyprland/src/render/decorations/IHyprWindowDecoration.hpp>
 #include <hyprland/src/render/Framebuffer.hpp>
@@ -62,6 +63,9 @@ class CGlassDecoration : public IHyprWindowDecoration {
     // every watched surface commit, so it must not walk the preset chain.
     [[nodiscard]] float lastSelfSample() const { return m_lastSelfSample; }
 
+    // The monitor is gone: its framebuffers can never be reused.
+    void forgetMonitor(MONITORID monitor) { m_monitorGlass.erase(monitor); }
+
     // Public wrappers around the private tag/config resolution below, so other
     // glass consumers that key off this window (subsurface item glass — see
     // GlassSubsurfaceState.cpp) apply exactly the same enable/disable rules and
@@ -75,32 +79,38 @@ class CGlassDecoration : public IHyprWindowDecoration {
 
   private:
     PHLWINDOWREF m_window;
-    SP<Render::IFramebuffer> m_sampleFramebuffer;
-    GlassRenderer::SSampleMap m_sampleMap;
+
+    // The glass as one monitor draws it. A floating window reaching two monitors is drawn on
+    // both in turn, each with its own backdrop, scale and framebuffer: one shared cache is a
+    // miss on every frame of both.
+    struct SMonitorGlass {
+        SP<Render::IFramebuffer>  sample;
+        GlassRenderer::SSampleMap map;
+        bool                      hasSample = false;
+        bool                      dirty     = false;
+        // from the x-ray snapshot: switching x-ray on or off must not reuse the other kind
+        bool fromSnapshot = false;
+        // this monitor's SGlobalState::sceneGeneration at the last real sample
+        uint64_t sceneGeneration = 0;
+        // Frost: the eased amount and the frosted copy of the sample (see Frost.hpp).
+        Frost::CFrostState frost;
+        // The measured backdrop and the eased gain alpha (see ContrastMeter.hpp).
+        SurfaceContrast::CContrastMeter contrast;
+    };
+    std::unordered_map<MONITORID, SMonitorGlass> m_monitorGlass;
+
+    // Frees the caches of monitors the window no longer lives on.
+    void pruneMonitorGlass(const PHLWINDOW& window);
+    // Glass off: only the own monitor's sample stays, as a window on one monitor keeps it.
+    void releaseForGlassOff(const PHLWINDOW& window);
 
     // Last geometry seen in updateWindow(), to detect real moves/resizes
     Vector2D m_lastPosition;
     Vector2D m_lastSize;
 
-    // Window background cache state.
-    bool m_hasCachedSample = false;
-    bool m_backgroundDirty = false;
-    // The cached sample came from the x-ray snapshot: switching x-ray on or off
-    // must not reuse a sample of the other.
-    bool m_cachedFromSnapshot = false;
     std::chrono::steady_clock::time_point m_lastDirtyMark{};
     // A mark the rate limit held back: the last change of a burst must still land.
     std::optional<std::chrono::steady_clock::time_point> m_deferredResampleAt;
-
-    // Scene generation at the last real sample, plus the monitor it was
-    // captured against. SGlobalState::sceneGeneration is deliberately keyed
-    // per-MONITORID (see Globals.hpp), so a bare generation compare could
-    // alias a value from a different monitor's independent counter sequence
-    // when this window is dragged across monitors — storing the monitor
-    // alongside the generation and treating any mismatch as "wants resample"
-    // closes that gap.
-    uint64_t  m_lastSceneGeneration   = 0;
-    MONITORID m_lastGenerationMonitor = 0;
 
     // Whether we currently hold the noblur window property on our window.
     // Glass replaces Hyprland's blur, and Hyprland's cached-blur optimization
@@ -132,15 +142,8 @@ class CGlassDecoration : public IHyprWindowDecoration {
     [[nodiscard]] float focusLightLevel(std::chrono::steady_clock::time_point now) const;
     void                damageFocusLight();
 
-    // Frost: the eased amount and the frosted copy of the sample (see Frost.hpp).
-    Frost::CFrostState m_frost;
-    MONITORID          m_frostMonitor = -1; // the monitor the amount was last stepped for
-
     // Damages the glass box only: frost changes how the cached sample is drawn, not the sample.
     void damageFrost();
-
-    // The measured backdrop and the eased gain alpha (see ContrastMeter.hpp).
-    SurfaceContrast::CContrastMeter m_contrast;
 
     // Frame serial the last glass element was queued for, and its index in that
     // frame. Hyprland renders a floating window over fullscreen more than once

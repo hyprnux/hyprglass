@@ -73,6 +73,10 @@ static void onMonitorGone(PHLMONITOR monitor) {
     // instead of keeping dead entries around indefinitely.
     g_pGlobalState->sharedTempFramebuffers.erase(monitor->m_id);
     g_pGlobalState->backgroundSnapshots.erase(monitor->m_id);
+    for (const auto& decoration : g_pGlobalState->decorations) {
+        if (auto* deco = decoration.get())
+            deco->forgetMonitor(monitor->m_id);
+    }
 }
 
 // A transform, scale or mode change on a live monitor leaves boxes that read as unchanged
