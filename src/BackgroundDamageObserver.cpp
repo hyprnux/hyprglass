@@ -4,6 +4,7 @@
 #include "GlassLayerSurface.hpp"
 #include "GlassRenderer.hpp"
 #include "Globals.hpp"
+#include "MonitorReach.hpp"
 #include "WindowGeometry.hpp"
 
 #include <hyprland/src/desktop/view/LayerSurface.hpp>
@@ -14,6 +15,7 @@
 #include <hyprland/src/protocols/core/Compositor.hpp>
 #include <hyprland/src/protocols/core/Subcompositor.hpp>
 #include <hyprland/src/protocols/types/SurfaceRole.hpp>
+#include <hyprland/src/state/MonitorState.hpp>
 
 #include <algorithm>
 #include <exception>
@@ -162,6 +164,22 @@ namespace {
         }
     }
 
+    // Whether the commit reaches what a monitor drawing the window's glass samples. A sample
+    // stops at its monitor's edge, so the margin spilling over a gap does not count.
+    bool canBeInSample(const PHLWINDOW& window, const CBox& damaged) {
+        const auto box = WindowGeometry::computePaddedGlobalBox(window, 0.0f);
+        if (!box)
+            return false;
+
+        return std::ranges::any_of(State::monitorState()->monitors(), [&](const auto& monitor) {
+            if (!monitor || (window->m_monitor != monitor && !WindowGeometry::glassReaches(window, monitor)))
+                return false;
+
+            const auto area = MonitorReach::sampledArea(*box, monitor->logicalBox(), GlassRenderer::SAMPLE_PADDING_PX / monitor->m_scale);
+            return area && area->overlaps(damaged);
+        });
+    }
+
     void onSurfaceCommit(const SP<CWLSurfaceResource>& resource) {
         if (!g_pGlobalState || !resource)
             return;
@@ -259,6 +277,9 @@ namespace {
                 sampleBox.expand(GlassRenderer::SAMPLE_PADDING_PX / monScale);
             }
 
+            // a sample never reaches past the layer's own monitor
+            if (monitor)
+                sampleBox = sampleBox.intersection(monitor->logicalBox());
             if (!sampleBox.overlaps(damagedBox))
                 continue;
 
@@ -284,11 +305,8 @@ namespace {
                 if (!window || window == committingWindow)
                     continue;
 
-                const auto paddedBox = WindowGeometry::computePaddedGlobalBox(window, GlassRenderer::SAMPLE_PADDING_PX);
-                if (!paddedBox || !paddedBox->overlaps(damagedBox))
-                    continue;
-
-                decoration->markBackgroundDirty();
+                if (canBeInSample(window, damagedBox))
+                    decoration->markBackgroundDirty();
             }
         }
     }

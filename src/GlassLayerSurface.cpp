@@ -334,9 +334,14 @@ void CGlassLayerSurface::damageSampleRegion() {
     const float scale = monitor ? monitor->m_scale : 1.0f;
     auto& box = *glassBox;
     box.expand(GlassRenderer::SAMPLE_PADDING_PX / scale).noNegativeSize();
-    if (box.w > 0.0 && box.h > 0.0 &&
-        std::isfinite(box.x) && std::isfinite(box.y) && std::isfinite(box.w) && std::isfinite(box.h))
+    if (!(box.w > 0.0 && box.h > 0.0 && std::isfinite(box.x) && std::isfinite(box.y) && std::isfinite(box.w) && std::isfinite(box.h)))
+        return;
+
+    // a layer is drawn on its own monitor only: the margin over a gap would wake a neighbour
+    if (!monitor)
         g_pHyprRenderer->damageBox(box);
+    else if (!monitor->isMirror())
+        monitor->addDamage(box.translate(-monitor->m_position).scale(monitor->m_scale).round());
 }
 
 void CGlassLayerSurface::markBackgroundDirty() {

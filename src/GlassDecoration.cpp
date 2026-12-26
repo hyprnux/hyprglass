@@ -20,6 +20,7 @@
 #include <hyprland/src/managers/fullscreen/FullscreenController.hpp>
 #include <hyprland/src/render/OpenGL.hpp>
 #include <hyprland/src/render/Renderer.hpp>
+#include <hyprland/src/state/MonitorState.hpp>
 
 CGlassDecoration::CGlassDecoration(PHLWINDOW window)
     : IHyprWindowDecoration(window), m_window(window) {
@@ -739,15 +740,22 @@ void CGlassDecoration::damageEntire() {
     if (!window)
         return;
 
-    // Padded so the render pass re-renders background content (wallpaper,
-    // other windows) in the sampling margin too. Without this, the scissored
-    // render pass leaves stale previous-frame content in the padding area,
-    // causing noise artifacts.
-    const auto box = WindowGeometry::computePaddedGlobalBox(window, GlassRenderer::SAMPLE_PADDING_PX);
-    if (!box)
+    const auto glassBox = WindowGeometry::computePaddedGlobalBox(window, 0.0f);
+    if (!glassBox)
         return;
 
-    g_pHyprRenderer->damageBox(*box);
+    // Padded so the render pass re-renders background content (wallpaper, other windows) in
+    // the sampling margin too: otherwise the scissored pass leaves previous-frame content
+    // there, causing noise. Only where glass is drawn: a margin spilling over the gap would
+    // schedule frames on a neighbour monitor that has none.
+    for (const auto& monitor : State::monitorState()->monitors()) {
+        if (!monitor || monitor->isMirror() || (window->m_monitor != monitor && !WindowGeometry::glassReaches(window, monitor)))
+            continue;
+
+        auto box = *glassBox;
+        box.expand(GlassRenderer::SAMPLE_PADDING_PX / monitor->m_scale);
+        monitor->addDamage(box.translate(-monitor->m_position).scale(monitor->m_scale).round());
+    }
 }
 
 eDecorationLayer CGlassDecoration::getDecorationLayer() {
