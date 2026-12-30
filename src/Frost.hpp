@@ -28,7 +28,7 @@ inline constexpr float SETTLE_EPSILON = 0.002f;
 // Below this the frosted copy is not drawn at all (and not kept).
 inline constexpr float MINIMUM_AMOUNT = 0.001f;
 
-// The frosted copy: the sample at half its size, blurred with this many passes.
+// The frosted copy: the sample, shrunk (GlassRenderer::frostShrink()), blurred with this many passes.
 inline constexpr int BLUR_ITERATIONS = 2;
 
 // frost_blur, in blur_strength units. Far past any useful frost: it only keeps the blur
@@ -93,13 +93,13 @@ class CFrostState {
     // The sample was refreshed: the copy no longer matches it.
     void sampleChanged() noexcept { m_copyStale = true; }
 
-    // True when the copy is missing, stale, built with another radius, or not half the
-    // size of `sample`.
-    [[nodiscard]] bool needsBuild(const SP<Render::IFramebuffer>& sample, float radius) const {
+    // True when the copy is missing, stale, built with another radius, or not the size of
+    // `sample` over `shrink`.
+    [[nodiscard]] bool needsBuild(const SP<Render::IFramebuffer>& sample, int shrink, float radius) const {
         if (!m_copy || m_copyStale || radius != m_builtRadius || !sample)
             return true;
-        return m_copy->m_size.x != std::max(1, static_cast<int>(sample->m_size.x) / 2) ||
-               m_copy->m_size.y != std::max(1, static_cast<int>(sample->m_size.y) / 2);
+        return m_copy->m_size.x != std::max(1, static_cast<int>(sample->m_size.x) / shrink) ||
+               m_copy->m_size.y != std::max(1, static_cast<int>(sample->m_size.y) / shrink);
     }
 
     void built(float radius) noexcept {

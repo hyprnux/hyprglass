@@ -107,6 +107,28 @@ $(TEST_DIR)/contrast-test: tests/ContrastTest.cpp src/SurfaceContrast.cpp src/Su
 test-contrast: $(TEST_DIR)/contrast-test
 	$(TEST_DIR)/contrast-test
 
+$(TEST_DIR)/draw-order-test: tests/DrawOrderTest.cpp src/DrawOrder.hpp | $(TEST_DIR)
+	@$(CXX) -g -O1 -std=c++23 -Wall -Wextra -Isrc tests/DrawOrderTest.cpp -o $@
+$(TEST_DIR)/monitor-reach-test: tests/MonitorReachTest.cpp src/MonitorReach.hpp | $(TEST_DIR)
+	@$(CXX) -g -O1 -std=c++23 -Wall -Wextra -Isrc $(shell pkg-config --cflags hyprutils) tests/MonitorReachTest.cpp -o $@ $(shell pkg-config --libs hyprutils)
+
+$(TEST_DIR)/partial-blur-test: tests/PartialBlurTest.cpp src/PartialBlur.hpp | $(TEST_DIR)
+	@$(CXX) -g -O1 -std=c++23 -Wall -Wextra -Isrc $(shell pkg-config --cflags hyprutils pixman-1) tests/PartialBlurTest.cpp -o $@ $(shell pkg-config --libs hyprutils pixman-1)
+
+$(TEST_DIR)/resample-limit-test: tests/ResampleLimitTest.cpp src/ResampleLimit.hpp | $(TEST_DIR)
+	@$(CXX) -g -O1 -std=c++23 -Wall -Wextra -Isrc tests/ResampleLimitTest.cpp -o $@
+
+$(TEST_DIR)/blur-plan-test: tests/BlurPlanTest.cpp src/BlurPlan.hpp | $(TEST_DIR)
+	@$(CXX) -g -O1 -std=c++23 -Wall -Wextra -Isrc tests/BlurPlanTest.cpp -o $@
+
+# which glass can have what in its sample, when it is taken, how it is blurred and how much of it a change takes
+test-sampling: $(TEST_DIR)/draw-order-test $(TEST_DIR)/monitor-reach-test $(TEST_DIR)/partial-blur-test $(TEST_DIR)/resample-limit-test $(TEST_DIR)/blur-plan-test
+	$(TEST_DIR)/draw-order-test
+	$(TEST_DIR)/monitor-reach-test
+	$(TEST_DIR)/partial-blur-test
+	$(TEST_DIR)/resample-limit-test
+	$(TEST_DIR)/blur-plan-test
+
 test: $(TEST_DIR)/memfd-load-test $(TEST_DIR)/libmemfd-test-a.so $(TEST_DIR)/libmemfd-test-b.so
 	$(TEST_DIR)/memfd-load-test $(TEST_DIR)/libmemfd-test-a.so $(TEST_DIR)/libmemfd-test-b.so
 
@@ -114,4 +136,4 @@ clean:
 	rm -f $(OBJ) $(TARGET) $(ITEM_HELPER_BLOB_OBJ) $(HELPER_OBJ) $(HELPER_SO) $(PROTOCOL_HEADER) $(PROTOCOL_CODE)
 	rm -rf $(TEST_DIR)
 
-.PHONY: all clean test test-contrast
+.PHONY: all clean test test-contrast test-sampling

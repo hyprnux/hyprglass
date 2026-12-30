@@ -334,9 +334,24 @@ void CGlassLayerSurface::damageSampleRegion() {
     const float scale = monitor ? monitor->m_scale : 1.0f;
     auto& box = *glassBox;
     box.expand(GlassRenderer::SAMPLE_PADDING_PX / scale).noNegativeSize();
-    if (box.w > 0.0 && box.h > 0.0 &&
-        std::isfinite(box.x) && std::isfinite(box.y) && std::isfinite(box.w) && std::isfinite(box.h))
+    if (!(box.w > 0.0 && box.h > 0.0 && std::isfinite(box.x) && std::isfinite(box.y) && std::isfinite(box.w) && std::isfinite(box.h)))
+        return;
+
+    // a layer is drawn on its own monitor only: the margin over a gap would wake a neighbour
+    if (!monitor)
         g_pHyprRenderer->damageBox(box);
+    else if (!monitor->isMirror())
+        monitor->addDamage(box.translate(-monitor->m_position).scale(monitor->m_scale).round());
+}
+
+bool CGlassLayerSurface::canSample(DrawOrder::EPlane plane) const {
+    const auto layerSurface = m_layerSurface.lock();
+    if (!layerSurface)
+        return true;
+
+    const auto own = m_target == ETarget::POPUP ? DrawOrder::EPlane::LAYER_POPUP : DrawOrder::layerPlane(layerSurface->m_layer);
+    // the x-ray snapshot is taken before any window
+    return plane <= own && !(m_cachedFromSnapshot && plane >= DrawOrder::EPlane::WINDOWS);
 }
 
 void CGlassLayerSurface::markBackgroundDirty() {
@@ -346,16 +361,10 @@ void CGlassLayerSurface::markBackgroundDirty() {
     const auto& config = g_pGlobalState->config;
     const int64_t fps = config.layersLiveResampleFps ? **config.layersLiveResampleFps : 0;
     const auto now = std::chrono::steady_clock::now();
-    if (fps > 0) {
-        const auto interval = std::chrono::nanoseconds(1'000'000'000 / fps);
-        if (now - m_lastDirtyMark < interval) {
-            m_deferredResampleAt = m_lastDirtyMark + interval;
-            BackgroundDamageObserver::deferResample(*m_deferredResampleAt);
-            return;
-        }
+    if (!m_resampleLimit.allows(now, fps)) {
+        BackgroundDamageObserver::deferResample(*m_resampleLimit.dueAt());
+        return;
     }
-    m_deferredResampleAt.reset();
-    m_lastDirtyMark = now;
 
     m_backgroundDirty = true;
     // damage the full sample region: outside the committed area the framebuffer
@@ -389,15 +398,16 @@ void CGlassLayerSurface::flushDeferredResample(std::chrono::steady_clock::time_p
             break;
     }
 
-    if (!m_deferredResampleAt)
+    const auto dueAt = m_resampleLimit.dueAt();
+    if (!dueAt)
         return;
 
-    if (now < *m_deferredResampleAt) {
-        BackgroundDamageObserver::deferResample(*m_deferredResampleAt);
+    if (now < *dueAt) {
+        BackgroundDamageObserver::deferResample(*dueAt);
         return;
     }
 
-    m_deferredResampleAt.reset();
+    m_resampleLimit.clearDue();
     markBackgroundDirty();
 }
 
@@ -429,7 +439,7 @@ bool CGlassLayerSurface::wantsBackgroundResample(PHLMONITOR monitor, const CBox&
     const bool popupMoved = m_target == ETarget::POPUP && m_sampledPixelBox != layerBox;
 
     return !m_hasCachedSample ||
-           g_pGlobalState->getSceneGeneration(monitor) != m_lastSceneGeneration ||
+           g_pGlobalState->getLayerSceneGeneration(monitor) != m_lastSceneGeneration ||
            isAnimating || m_backgroundDirty || forceLive || regionBoxChanged || popupMoved ||
            xray != m_cachedFromSnapshot;
 }
@@ -474,7 +484,7 @@ void CGlassLayerSurface::sampleAndRedirect(Render::CRenderContext& ctx, PHLMONIT
     // When only the layer surface content changed (e.g. waybar clock tick)
     // but no window moved behind us, we reuse the cached blurred background.
     // This skips the most expensive GPU work (blit + 6 blur passes).
-    const uint64_t currentGeneration = g_pGlobalState->getSceneGeneration(monitor);
+    const uint64_t currentGeneration = g_pGlobalState->getLayerSceneGeneration(monitor);
     const bool     backgroundChanged = wantsBackgroundResample(monitor, *layerBox, xray);
 
     // X-ray never samples the live frame: it holds the windows it hides.
@@ -506,24 +516,14 @@ void CGlassLayerSurface::sampleAndRedirect(Render::CRenderContext& ctx, PHLMONIT
         const std::string preset              = resolvePresetName();
         const SResolveContext resolveContext  = {preset, isDark, g_pGlobalState->config, g_pGlobalState->customPresets};
 
-        float blurStrength   = resolvePresetFloat(resolveContext, &SPresetValues::blurStrength, &SOverridableConfig::blurStrength);
-        int downscale        = blurStrength >= GlassRenderer::BLUR_DOWNSCALE_THRESHOLD ? GlassRenderer::BLUR_DOWNSCALE_MAX : 1;
+        const auto blur = GlassRenderer::blurFor(resolveContext);
 
-        GlassRenderer::sampleBackground(ctx, m_sampleFramebuffer, xray ? snapshot : source, sampleBox, m_sampleMap, downscale);
+        GlassRenderer::sampleBackground(ctx, m_sampleFramebuffer, xray ? snapshot : source, sampleBox, m_sampleMap, blur.downscale);
         // only here: a deferred or cached frame keeps compositing the old texture
         m_cachedRegionSampleBox = regionSampleBox;
         m_sampledPixelBox       = *layerBox;
 
-        float blurRadius     = blurStrength * 12.0f / downscale;
-        int blurIterations   = std::clamp(static_cast<int>(resolvePresetInt(resolveContext, &SPresetValues::blurIterations, &SOverridableConfig::blurIterations)), 1, 5);
-
-        if (resolveContext.config.blurFold && **resolveContext.config.blurFold) {
-            const GlassRenderer::SFoldedBlur folded = GlassRenderer::foldBlurPasses(blurRadius, blurIterations);
-            blurRadius     = folded.radius;
-            blurIterations = folded.iterations;
-        }
-
-        GlassRenderer::blurBackground(ctx, m_sampleFramebuffer, blurRadius, blurIterations, source);
+        GlassRenderer::blurBackground(ctx, m_sampleFramebuffer, blur.radius, blur.iterations, source);
 
         m_contrast.sampleChanged();
 
@@ -531,6 +531,7 @@ void CGlassLayerSurface::sampleAndRedirect(Render::CRenderContext& ctx, PHLMONIT
         m_cachedFromSnapshot   = xray;
         m_lastSceneGeneration  = currentGeneration;
         m_backgroundDirty      = false;
+        m_lastSampleAt         = std::chrono::steady_clock::now();
     } else {
         // background unchanged, reuse cached blur — skip 7 GPU operations
         Diagnostics::recordLayerCacheHit(monitorId);

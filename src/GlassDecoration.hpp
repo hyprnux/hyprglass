@@ -3,10 +3,14 @@
 #include "ContrastMeter.hpp"
 #include "Frost.hpp"
 #include "GlassRenderer.hpp"
+#include "PartialBlur.hpp"
 #include "PluginConfig.hpp"
+#include "ResampleLimit.hpp"
 
 #include <chrono>
+#include <functional>
 #include <optional>
+#include <unordered_map>
 #include <hyprland/src/desktop/view/window/Window.hpp>
 #include <hyprland/src/render/decorations/IHyprWindowDecoration.hpp>
 #include <hyprland/src/render/Framebuffer.hpp>
@@ -34,8 +38,13 @@ class CGlassDecoration : public IHyprWindowDecoration {
     // Content below committed damage in our sample region — resample next frame.
     // Public: a future commit-driven invalidation pass calls this on any
     // decoration whose padded box overlaps a commit from outside the
-    // window's own surface tree.
-    void markBackgroundDirty();
+    // window's own surface tree. changed: where, in layout coordinates; nullopt when
+    // not known, or when it reaches the whole glass.
+    void markBackgroundDirty(const std::optional<CRegion>& changed = std::nullopt);
+
+    // Where this glass itself looks different, in layout coordinates, once `changed` below
+    // it is marked. Empty when it does not.
+    [[nodiscard]] CRegion glassChangedBy(const std::optional<CRegion>& changed) const;
 
     // Folds this window into the monitor's render-order fingerprint. Public because
     // Hyprland draws some windows without decorations (X11 menus, tooltips), so
@@ -54,13 +63,29 @@ class CGlassDecoration : public IHyprWindowDecoration {
     // this frame. Called identically from CGlassPassElement::needsLiveBlur()
     // (draw()-time) and from renderPass() itself — safe to call twice, no GL
     // calls. windowBox is monitor-local physical pixels (see callers).
-    [[nodiscard]] bool wantsBackgroundResample(Render::CRenderContext& ctx, PHLMONITOR monitor, const CBox& windowBox, bool xray) const;
+    [[nodiscard]] bool wantsBackgroundResample(Render::CRenderContext& ctx, PHLMONITOR monitor, const CBox& windowBox, bool xray) const {
+        return resampleNeeded(ctx, monitor, windowBox, xray) != EResample::NONE;
+    }
 
     // Owner test without the shared_ptr copy getOwner() hands out.
     [[nodiscard]] bool  ownsWindow(const PHLWINDOW& window) const { return m_window == window; }
     // self_sample as of the last rendered frame, 0 when the glass is off. Read on
     // every watched surface commit, so it must not walk the preset chain.
     [[nodiscard]] float lastSelfSample() const { return m_lastSelfSample; }
+
+    // The monitor is gone: its framebuffers can never be reused.
+    void forgetMonitor(MONITORID monitor) { m_monitorGlass.erase(monitor); }
+
+    // True when this window sampled its backdrop at or after `since`.
+    [[nodiscard]] bool sampledSince(std::chrono::steady_clock::time_point since) const { return m_lastSampleAt >= since; }
+
+    // Glass below is redrawn next frame: sample it in that same frame, past our own rate limit,
+    // or we lag one interval and owe it again. A resample already waiting on the limit covers it.
+    // `below`: the limit the glass below samples by, when it held the change back.
+    void resampleAfterGlassBelow(const CResampleLimit* below);
+
+    // False while every sample comes from the x-ray snapshot, which holds no window.
+    [[nodiscard]] bool samplesWindows() const;
 
     // Public wrappers around the private tag/config resolution below, so other
     // glass consumers that key off this window (subsurface item glass — see
@@ -75,32 +100,63 @@ class CGlassDecoration : public IHyprWindowDecoration {
 
   private:
     PHLWINDOWREF m_window;
-    SP<Render::IFramebuffer> m_sampleFramebuffer;
-    GlassRenderer::SSampleMap m_sampleMap;
+
+    // The glass as one monitor draws it. A floating window reaching two monitors is drawn on
+    // both in turn, each with its own backdrop, scale and framebuffer: one shared cache is a
+    // miss on every frame of both.
+    struct SMonitorGlass {
+        SP<Render::IFramebuffer>  sample;
+        GlassRenderer::SSampleMap map;
+        bool                      hasSample = false;
+        // what changed behind it since that sample
+        PartialBlur::CStale stale;
+        // What a partial blur of this sample needs to be right; a changed setting asks for a whole one.
+        PartialBlur::SReach reach;
+        float               blurRadius  = 0.0f;
+        bool                areaAllowed = false;
+        std::chrono::steady_clock::time_point wholeSampleAt{};
+        // Partial blurs keep what changed with no commit: a whole sample is due after the last one.
+        std::optional<std::chrono::steady_clock::time_point> wholeDueAt;
+        // from the x-ray snapshot: switching x-ray on or off must not reuse the other kind
+        bool fromSnapshot = false;
+        // this monitor's SGlobalState::sceneGeneration at the last real sample
+        uint64_t sceneGeneration = 0;
+        // Frost: the eased amount and the frosted copy of the sample (see Frost.hpp).
+        Frost::CFrostState frost;
+        // The measured backdrop and the eased gain alpha (see ContrastMeter.hpp).
+        SurfaceContrast::CContrastMeter contrast;
+    };
+    std::unordered_map<MONITORID, SMonitorGlass> m_monitorGlass;
+
+    enum class EResample { NONE, AREA, WHOLE };
+    [[nodiscard]] EResample resampleNeeded(Render::CRenderContext& ctx, PHLMONITOR monitor, const CBox& windowBox, bool xray) const;
+
+    // Whether this style can blur a part of its sample alone: no effect reads the sample as a whole.
+    [[nodiscard]] bool areaAllowed(const SResolveContext& resolveContext, const SMonitorGlass& glass, bool xray) const;
+    // The partial blur `changed` asks for on that monitor; nullopt when a whole one is due.
+    [[nodiscard]] static std::optional<PartialBlur::SPlan> planArea(const SMonitorGlass& glass, const PHLMONITOR& monitor,
+                                                                    const std::optional<CRegion>& changed);
+
+    void applyDirtyMark(const std::optional<CRegion>& changed);
+    // Damages what the owed samples read and show, on each monitor.
+    void damageStale();
+    // The monitors this window's glass is drawn on, with its sampled box there in framebuffer pixels.
+    void forEachDrawnMonitor(const std::function<void(const PHLMONITOR&, const CBox&)>& callback) const;
+
+    // Frees the caches of monitors the window no longer lives on.
+    void pruneMonitorGlass(const PHLWINDOW& window);
+    // Glass off: only the own monitor's sample stays, as a window on one monitor keeps it.
+    void releaseForGlassOff(const PHLWINDOW& window);
 
     // Last geometry seen in updateWindow(), to detect real moves/resizes
     Vector2D m_lastPosition;
     Vector2D m_lastSize;
 
-    // Window background cache state.
-    bool m_hasCachedSample = false;
-    bool m_backgroundDirty = false;
-    // The cached sample came from the x-ray snapshot: switching x-ray on or off
-    // must not reuse a sample of the other.
-    bool m_cachedFromSnapshot = false;
-    std::chrono::steady_clock::time_point m_lastDirtyMark{};
-    // A mark the rate limit held back: the last change of a burst must still land.
-    std::optional<std::chrono::steady_clock::time_point> m_deferredResampleAt;
-
-    // Scene generation at the last real sample, plus the monitor it was
-    // captured against. SGlobalState::sceneGeneration is deliberately keyed
-    // per-MONITORID (see Globals.hpp), so a bare generation compare could
-    // alias a value from a different monitor's independent counter sequence
-    // when this window is dragged across monitors — storing the monitor
-    // alongside the generation and treating any mismatch as "wants resample"
-    // closes that gap.
-    uint64_t  m_lastSceneGeneration   = 0;
-    MONITORID m_lastGenerationMonitor = 0;
+    CResampleLimit m_resampleLimit;
+    // Since when a change has waited on that limit, and the last real sample.
+    std::optional<std::chrono::steady_clock::time_point> m_heldBackSince;
+    PartialBlur::CStale                                  m_heldBack;
+    std::chrono::steady_clock::time_point                m_lastSampleAt{};
 
     // Whether we currently hold the noblur window property on our window.
     // Glass replaces Hyprland's blur, and Hyprland's cached-blur optimization
@@ -114,6 +170,7 @@ class CGlassDecoration : public IHyprWindowDecoration {
     bool m_glassWasEnabled = false;
 
     float m_lastSelfSample = 0.0f;
+    bool  m_lastXray       = false; // x-ray as of the last draw that queued glass
 
     // Focus light: whether this is the active window, and the fade the last
     // change started (from its level then, at that time).
@@ -132,15 +189,8 @@ class CGlassDecoration : public IHyprWindowDecoration {
     [[nodiscard]] float focusLightLevel(std::chrono::steady_clock::time_point now) const;
     void                damageFocusLight();
 
-    // Frost: the eased amount and the frosted copy of the sample (see Frost.hpp).
-    Frost::CFrostState m_frost;
-    MONITORID          m_frostMonitor = -1; // the monitor the amount was last stepped for
-
     // Damages the glass box only: frost changes how the cached sample is drawn, not the sample.
     void damageFrost();
-
-    // The measured backdrop and the eased gain alpha (see ContrastMeter.hpp).
-    SurfaceContrast::CContrastMeter m_contrast;
 
     // Frame serial the last glass element was queued for, and its index in that
     // frame. Hyprland renders a floating window over fullscreen more than once
@@ -154,6 +204,7 @@ class CGlassDecoration : public IHyprWindowDecoration {
     // fold — a second fold in the same frame would make the hash depend on how
     // many duplicate copies happened to render, not on the scene.
     uint64_t m_lastFoldedFrameSerial = 0;
+    float    m_foldedDim             = 0.0f; // dimPercent at the last fold
 
     void               queueGlassPass(Render::CRenderContext& ctx, float alpha, bool xray);
     [[nodiscard]] bool isCurrentGlassPass(uint64_t serial, uint32_t index) const {

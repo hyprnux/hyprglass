@@ -47,6 +47,11 @@ bool CGlassSubsurfacePassElement::needsLiveBlur(Render::CRenderContext& ctx) {
     return !m_data.state || m_data.state->wantsBackgroundResample(m_data.monitor.lock(), m_data.pixelBox);
 }
 
+CRegion CGlassSubsurfacePassElement::opaqueRegion(Render::CRenderContext&) {
+    needsLiveBlurCached = false; // see CGlassPassElement::opaqueRegion()
+    return {};
+}
+
 bool CGlassSubsurfacePassElement::needsPrecomputeBlur(Render::CRenderContext&) {
     return false;
 }

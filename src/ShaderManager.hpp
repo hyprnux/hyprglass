@@ -97,6 +97,13 @@ struct SBlurUniforms {
     GLint radius    = -1;
 };
 
+struct SQuarterUniforms {
+    GLint pixelsPerTexel = -1;
+    GLint originPx       = -1;
+    GLint readPx         = -1;
+    GLint invSourceSize  = -1;
+};
+
 // The programs that trace a layer's outline into a distance field (see Contour.hpp), and
 // where each reads its settings. Compiled together, the first time a layer asks for a field.
 struct SContourPrograms {
@@ -160,6 +167,10 @@ class CShaderManager {
     SP<CShader>    blurShader = makeShared<CShader>();
     SBlurUniforms  blurUniforms;
 
+    // takes a sample at quarter resolution
+    SP<CShader>      quarterShader = makeShared<CShader>();
+    SQuarterUniforms quarterUniforms;
+
   private:
     bool m_initialized = false;
     bool m_compileFailed = false;
@@ -177,7 +188,7 @@ class CShaderManager {
 
     [[nodiscard]] static std::string loadShaderSource(const char* fileName);
     [[nodiscard]] static bool compileGlassProgram(SGlassProgram& program, GlassFeatureMask features);
-    [[nodiscard]] bool compileBlurShader();
+    [[nodiscard]] bool compileBlurShaders();
     [[nodiscard]] bool compileContourPrograms();
     [[nodiscard]] bool compileContrastReduceProgram();
 };

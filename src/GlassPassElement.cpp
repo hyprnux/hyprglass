@@ -97,6 +97,15 @@ bool CGlassPassElement::needsLiveBlur(Render::CRenderContext& ctx) {
     return !(m_data.xray && xraySnapshotCovering(monitor, ctx.m_data.currentFB, *box));
 }
 
+CRegion CGlassPassElement::opaqueRegion(Render::CRenderContext&) {
+    // The live blur hint has done its work by the time CRenderPass::simplify() asks this: what lies under
+    // the glass stays drawn. Left set, planBackdropScopes() also has Hyprland copy the frame's damage, a
+    // whole screen over a video wallpaper, for each window that resamples: a backdrop for its own blur,
+    // which glass never reads. Hyprland 0.57.
+    needsLiveBlurCached = false;
+    return {};
+}
+
 bool CGlassPassElement::needsPrecomputeBlur(Render::CRenderContext&) {
     return false;
 }

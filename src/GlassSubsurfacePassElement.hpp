@@ -28,6 +28,7 @@ class CGlassSubsurfacePassElement : public IPassElement {
     [[nodiscard]] bool                needsLiveBlur(Render::CRenderContext& ctx) override;
     [[nodiscard]] bool                needsPrecomputeBlur(Render::CRenderContext&) override;
     [[nodiscard]] std::optional<CBox> boundingBox(Render::CRenderContext& ctx) override;
+    [[nodiscard]] CRegion             opaqueRegion(Render::CRenderContext&) override;
     [[nodiscard]] bool                disableSimplification(Render::CRenderContext&) override;
 
     [[nodiscard]] const char*      passName() override { return "CGlassSubsurfacePassElement"; }

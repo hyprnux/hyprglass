@@ -152,7 +152,7 @@ hyprctl getoption plugin:hyprglass:layers:enabled   # "set: true" once your valu
 | `enabled` | bool | `true` | Enable/disable the effect globally. Per-window tags override this. |
 | `manage_window_blur` | bool | `true` | Automatically set the `no_blur` property on glassed windows. Glass replaces Hyprland's blur; without `no_blur`, Hyprland's cached-blur optimization (`decoration.blur.new_optimizations`) hides the glass on static windows. Set to `false` to set the `no_blur` window rule yourself (`hl.window_rule({ match = { class = "kitty" }, no_blur = true })`). |
 | `skip_opaque_windows` | bool | `true` | Skip glass under an opaque window — it would be invisible anyway, so skipping it saves GPU. Set to `false` to force glass everywhere. Windows using `self_sample` are never skipped, since their glass shows their own content. |
-| `blur_fold` | bool | `true` | Fewer blur passes with an identical look. Set to `false` to always run `blur_iterations` passes at the configured radius. |
+| `blur_fold` | bool | `true` | [The same blur with less work](docs/blur.md). Set to `false` to always run `blur_iterations` passes at the configured radius. |
 | `default_theme` | string | `dark` | Default theme: `dark` or `light` |
 | `default_preset` | string | `default` | Default preset name |
 | `events.geometry` | bool | `true` | Send `hyprglass>>geometry,ADDRESS,X,Y,W,H` on socket2 each time a floating window moves or resizes. Set to `false` if nothing reads it. |
@@ -543,7 +543,7 @@ An item that sends no hints, or a preset name the compositor doesn't recognize, 
 
 ### Window background cache
 
-Windows cache their sampled, blurred background and only re-sample it when something actually changed behind the window (it moved/resized, the window behind it changed, or the cache was just allocated) — the same idea as the layer `live_resample` cache above, always on.
+Windows cache their sampled, blurred background and only re-sample it when something actually changed behind the window (it moved/resized, the window behind it changed, or the cache was just allocated) — the same idea as the layer `live_resample` cache above, always on. A small change behind a window [refreshes only the part of the glass that shows it](docs/partial-blur.md).
 
 Options of the `windows` table in `hg.config`.
 
@@ -551,7 +551,7 @@ Options of the `windows` table in `hg.config`.
 |---|---|---|---|
 | `background_cache` | bool | `true` | Reuse a window's last sampled+blurred background instead of re-sampling it every frame. Set to `false` to always re-sample (pre-cache behavior). |
 | `live_resample` | bool | `true` | Re-render window glass when content behind it changes (e.g. a playing video, another window). GPU cost scales with background activity; static scenes stay free |
-| `live_resample_fps` | int | `30` | Max background-dirty marks per second for windows. `0` = uncapped |
+| `live_resample_fps` | int | `30` | Max background-dirty marks per second for windows; glass over other glass may take extra ones to follow it. `0` = uncapped |
 
 ```lua
 hg.config({ windows = { live_resample = true, live_resample_fps = 60 } })

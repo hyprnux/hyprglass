@@ -12,6 +12,7 @@
 #include "WorkspaceAnimation.hpp"
 
 #include <algorithm>
+#include <utility>
 #include <GLES3/gl32.h>
 #include <hyprland/src/desktop/view/window/Window.hpp>
 #include <hyprland/src/desktop/view/window/WindowPresentation.hpp>
@@ -20,6 +21,7 @@
 #include <hyprland/src/managers/fullscreen/FullscreenController.hpp>
 #include <hyprland/src/render/OpenGL.hpp>
 #include <hyprland/src/render/Renderer.hpp>
+#include <hyprland/src/state/MonitorState.hpp>
 
 CGlassDecoration::CGlassDecoration(PHLWINDOW window)
     : IHyprWindowDecoration(window), m_window(window) {
@@ -313,6 +315,15 @@ void CGlassDecoration::foldRenderFingerprint(Render::CRenderContext& ctx, const 
     Hash::hashCombine(fingerprint.runningHash, window.get(), window->positionAnimation()->value(),
                        window->sizeAnimation()->value(), alpha, fullscreenMode, workspaceRenderOffset);
 
+    // dim eases with no commit, and glass stacked above holds it in its sample
+    if (const float dim = window->presentation().dimPercent(); dim != std::exchange(m_foldedDim, dim)) {
+        for (const auto& reached : State::monitorState()->monitors()) {
+            if (WindowGeometry::glassReaches(window, reached))
+                g_pGlobalState->bumpDimGeneration(reached);
+        }
+        BackgroundDamageObserver::markGlassAbove(window, {});
+    }
+
     // The fade itself is not folded, only its start and its end: glass
     // stacked above resamples the settled light, not every fade step.
     m_focusLightFadingAtDraw = m_lastFocusLightStrength > 0.0f && focusLightFading(std::chrono::steady_clock::now());
@@ -320,8 +331,11 @@ void CGlassDecoration::foldRenderFingerprint(Render::CRenderContext& ctx, const 
         Hash::hashCombine(fingerprint.runningHash, m_focusLightFadingAtDraw ? 2 : static_cast<int>(m_focusLightTarget));
 
     // Same for frost: glass stacked above resamples where the ease starts and where it ends.
-    if (m_frost.moving() || m_frost.amount() > 0.0f)
-        Hash::hashCombine(fingerprint.runningHash, m_frost.moving() ? 2 : 1);
+    if (const auto glass = m_monitorGlass.find(monitor->m_id); glass != m_monitorGlass.end()) {
+        const auto& frost = glass->second.frost;
+        if (frost.moving() || frost.amount() > 0.0f)
+            Hash::hashCombine(fingerprint.runningHash, frost.moving() ? 2 : 1);
+    }
 
     m_lastFoldedFrameSerial = g_pGlobalState->frameSerial;
 }
@@ -341,8 +355,7 @@ void CGlassDecoration::draw(Render::CRenderContext& ctx, PHLMONITOR monitor, flo
     if (!enabled) {
         m_lastSelfSample         = 0.0f;
         m_lastFocusLightStrength = 0.0f;
-        m_frost.reset();
-        m_contrast.release();
+        releaseForGlassOff(m_window.lock());
 
         // Only count a skip that resolveEnabled() itself attributes to
         // skip_opaque_windows — a tag or global-disable skip doesn't have a
@@ -357,16 +370,22 @@ void CGlassDecoration::draw(Render::CRenderContext& ctx, PHLMONITOR monitor, flo
     if (RenderGuards::isForeignRender(ctx))
         return;
 
-    const bool xray = resolveXray();
-    if (xray)
-        requestXraySnapshot(monitor);
+    const auto window = m_window.lock();
+    pruneMonitorGlass(window);
 
-    queueGlassPass(ctx, alpha, xray);
+    // only the shadow reaches this monitor: its glass would be drawn entirely off screen
+    if (window && monitor && WindowGeometry::glassReaches(window, monitor)) {
+        const bool xray = resolveXray();
+        m_lastXray      = xray;
+        if (xray)
+            requestXraySnapshot(monitor);
+
+        queueGlassPass(ctx, alpha, xray);
+    }
 
     // A slide translates the scene under us without any geometry change, and
     // Hyprland's per-tick window damage carries none of our sampling padding.
-    // Damage only: no cache state may be touched from a render.
-    const auto window = m_window.lock();
+    // Damage only: no sample state may be touched from a render.
     if (window && !(window->m_state & Desktop::View::WINDOW_STATE_PINNED)) {
         const auto workspace = window->m_workspace;
         if (workspace && workspace->m_renderOffset->isBeingAnimated())
@@ -378,68 +397,194 @@ PHLWINDOW CGlassDecoration::getOwner() {
     return m_window.lock();
 }
 
-void CGlassDecoration::markBackgroundDirty() {
-    if (m_backgroundDirty)
+static PHLMONITOR monitorById(MONITORID id) {
+    for (const auto& monitor : State::monitorState()->monitors()) {
+        if (monitor && monitor->m_id == id)
+            return monitor;
+    }
+    return nullptr;
+}
+
+void CGlassDecoration::pruneMonitorGlass(const PHLWINDOW& window) {
+    if (!window || m_monitorGlass.empty() || (m_monitorGlass.size() == 1 && m_monitorGlass.begin()->first == window->monitorID()))
         return;
+
+    // Kept for the drawn box (where draw() queues glass) and the resting one: a slide leaves
+    // either for a moment, and a sample freed then is only allocated again.
+    auto resting = window->getWindowMainSurfaceBox();
+    resting.translate(window->presentation().floatingOffset());
+
+    std::erase_if(m_monitorGlass, [&](const auto& entry) {
+        const auto monitor = monitorById(entry.first);
+        if (!monitor)
+            return true;
+        if (window->m_monitor == monitor || WindowGeometry::glassReaches(window, monitor))
+            return false;
+        return !MonitorReach::reaches(resting.copy().translate(-monitor->m_position), monitor->m_size);
+    });
+}
+
+void CGlassDecoration::releaseForGlassOff(const PHLWINDOW& window) {
+    std::erase_if(m_monitorGlass, [&window](const auto& entry) { return !window || entry.first != window->monitorID(); });
+    for (auto& [_, glass] : m_monitorGlass) {
+        glass.frost.reset();
+        glass.contrast.release();
+    }
+}
+
+bool CGlassDecoration::samplesWindows() const {
+    return !m_lastXray || std::ranges::any_of(m_monitorGlass, [](const auto& entry) { return !entry.second.fromSnapshot; });
+}
+
+// A partial blur keeps what changed with no commit (a border fading behind the glass) until the next whole
+// one, which every blur used to be. A change that comes this long after the last whole sample takes a whole
+// one itself, and one follows the last partial blur after as long, when such a fade is over.
+static constexpr auto WHOLE_SAMPLE_EVERY = std::chrono::seconds(1);
+
+bool CGlassDecoration::areaAllowed(const SResolveContext& resolveContext, const SMonitorGlass& glass, bool xray) const {
+    return !xray && m_lastSelfSample <= 0.0f && frostFor(resolveContext) <= 0.0f && !glass.frost.active() &&
+        resolveAdaptiveMode(resolveContext) == EAdaptiveMode::PIXEL;
+}
+
+std::optional<PartialBlur::SPlan> CGlassDecoration::planArea(const SMonitorGlass& glass, const PHLMONITOR& monitor,
+                                                             const std::optional<CRegion>& changed) {
+    if (!changed || !glass.hasSample || !glass.areaAllowed)
+        return std::nullopt;
+
+    const auto grid = GlassRenderer::gridOf(glass.map, monitor->m_transformedSize);
+    auto       plan = PartialBlur::planFor(PartialBlur::toPixels(*changed, monitor->m_position, monitor->m_scale), grid, glass.reach);
+    return PartialBlur::worthIt(plan, grid) ? std::optional(std::move(plan)) : std::nullopt;
+}
+
+CRegion CGlassDecoration::glassChangedBy(const std::optional<CRegion>& changed) const {
+    CRegion    shown;
+    const auto now = std::chrono::steady_clock::now();
+    forEachDrawnMonitor([&](const PHLMONITOR& monitor, const CBox& sampled) {
+        const auto entry = m_monitorGlass.find(monitor->m_id);
+        const auto plan  = entry == m_monitorGlass.end() || entry->second.stale.whole() || now - entry->second.wholeSampleAt >= WHOLE_SAMPLE_EVERY ?
+            std::nullopt :
+            planArea(entry->second, monitor, changed);
+        shown.add(PartialBlur::toLayout(plan ? plan->shown : CRegion(sampled), monitor->m_position, monitor->m_scale));
+    });
+    const auto box = WindowGeometry::computePaddedGlobalBox(m_window.lock(), 0.0f);
+    return box ? shown.intersect(*box) : CRegion{};
+}
+
+void CGlassDecoration::markBackgroundDirty(const std::optional<CRegion>& changed) {
+    // Every cache already waits for this sample, and the damage asked then is on its way. A
+    // window never drawn has none, and samples on its first frame anyway.
+    if (std::ranges::all_of(m_monitorGlass, [&](const auto& entry) { return entry.second.stale.covers(changed); }))
+        return;
+
+    // more of a sample already owed costs no extra one: the rate limit has let it through
+    const bool owed = std::ranges::all_of(m_monitorGlass, [](const auto& entry) { return entry.second.stale.any(); });
 
     const auto& config = g_pGlobalState->config;
     const int64_t fps = config.windowsLiveResampleFps ? **config.windowsLiveResampleFps : 0;
     const auto now = std::chrono::steady_clock::now();
-    if (fps > 0) {
-        const auto interval = std::chrono::nanoseconds(1'000'000'000 / fps);
-        if (now - m_lastDirtyMark < interval) {
-            m_deferredResampleAt = m_lastDirtyMark + interval;
-            BackgroundDamageObserver::deferResample(*m_deferredResampleAt);
-            return;
-        }
+    if (!owed && !m_resampleLimit.allows(now, fps)) {
+        if (!m_heldBackSince)
+            m_heldBackSince = now;
+        m_heldBack.add(changed);
+        BackgroundDamageObserver::deferResample(*m_resampleLimit.dueAt());
+        return;
     }
-    m_deferredResampleAt.reset();
-    m_lastDirtyMark = now;
+    applyDirtyMark(changed);
+}
 
-    m_backgroundDirty = true;
-    // damage the full sample region: outside the committed area the framebuffer
-    // still holds our previous glass output, which must not be re-sampled
-    damageEntire();
+void CGlassDecoration::resampleAfterGlassBelow(const CResampleLimit* below) {
+    // a deadline already past has no timer coming (observer switched off): it covers nothing
+    const auto now = std::chrono::steady_clock::now();
+    if (m_resampleLimit.dueAt() && *m_resampleLimit.dueAt() > now) {
+        m_heldBack.add(std::nullopt);
+        return;
+    }
+    if (!std::ranges::all_of(m_monitorGlass, [](const auto& entry) { return entry.second.stale.whole(); })) {
+        if (below)
+            m_resampleLimit.follow(*below);
+        else
+            m_resampleLimit.restart(now);
+        applyDirtyMark(std::nullopt);
+    }
+}
+
+void CGlassDecoration::applyDirtyMark(const std::optional<CRegion>& changed) {
+    m_resampleLimit.clearDue();
+    m_heldBack.add(changed);
+
+    const auto& config = g_pGlobalState->config;
+    const bool  cached = config.windowsBackgroundCache && **config.windowsBackgroundCache;
+    const auto  time   = std::chrono::steady_clock::now();
+    for (auto& [_, glass] : m_monitorGlass)
+        glass.stale.add(!cached || time - glass.wholeSampleAt >= WHOLE_SAMPLE_EVERY ? std::nullopt : m_heldBack.change());
+    m_heldBack.clear();
+    damageStale();
+
+    // glass above that sampled while this change waited holds our old glass, and no commit says so
+    if (const auto since = std::exchange(m_heldBackSince, std::nullopt))
+        BackgroundDamageObserver::markGlassAbove(m_window.lock(), *since, &m_resampleLimit);
 }
 
 void CGlassDecoration::flushDeferredResample(std::chrono::steady_clock::time_point now) {
-    if (!m_deferredResampleAt)
-        return;
-
-    if (now < *m_deferredResampleAt) {
-        BackgroundDamageObserver::deferResample(*m_deferredResampleAt);
+    std::optional<std::chrono::steady_clock::time_point> wholeDueAt, since;
+    for (const auto& [_, glass] : m_monitorGlass) {
+        if (!glass.wholeDueAt)
+            continue;
+        wholeDueAt = std::min(wholeDueAt.value_or(*glass.wholeDueAt), *glass.wholeDueAt);
+        since      = std::min(since.value_or(glass.wholeSampleAt), glass.wholeSampleAt);
+    }
+    if (wholeDueAt && now < *wholeDueAt)
+        BackgroundDamageObserver::deferResample(*wholeDueAt);
+    else if (wholeDueAt) {
+        // the glass above that sampled meanwhile holds this one without those changes
+        m_heldBackSince = std::min(m_heldBackSince.value_or(*since), *since);
+        for (auto& [_, glass] : m_monitorGlass)
+            glass.wholeDueAt.reset();
+        m_resampleLimit.restart(now);
+        applyDirtyMark(std::nullopt);
         return;
     }
 
-    m_deferredResampleAt.reset();
-    markBackgroundDirty();
+    const auto dueAt = m_resampleLimit.dueAt();
+    if (!dueAt)
+        return;
+
+    if (now < *dueAt) {
+        BackgroundDamageObserver::deferResample(*dueAt);
+        return;
+    }
+
+    m_resampleLimit.clearDue();
+    const auto changed = m_heldBack.change();
+    m_heldBack.clear();
+    markBackgroundDirty(changed);
 }
 
-bool CGlassDecoration::wantsBackgroundResample(Render::CRenderContext& ctx, PHLMONITOR monitor, const CBox& windowBox, bool xray) const {
+CGlassDecoration::EResample CGlassDecoration::resampleNeeded(Render::CRenderContext& ctx, PHLMONITOR monitor, const CBox& windowBox, bool xray) const {
     const auto& config = g_pGlobalState->config;
     if (!config.windowsBackgroundCache || !**config.windowsBackgroundCache)
-        return true; // kill switch off: exact pre-cache behavior, no other state consulted
+        return EResample::WHOLE; // kill switch off: exact pre-cache behavior, no other state consulted
 
-    if (!m_hasCachedSample)
-        return true; // first frame: nothing to reuse yet
+    if (!monitor)
+        return EResample::WHOLE;
 
-    // Per-monitor generation (see m_lastGenerationMonitor's declaration):
-    // covers future commit/close-behind-cache invalidation as well as
-    // existing event bumps, and forces a resample the instant a window
-    // lands on a different monitor even if that monitor's counter happens
-    // to numerically match the cached value.
-    if (!monitor || monitor->m_id != m_lastGenerationMonitor || g_pGlobalState->getSceneGeneration(monitor) != m_lastSceneGeneration)
-        return true;
+    const auto entry = m_monitorGlass.find(monitor->m_id);
+    if (entry == m_monitorGlass.end() || !entry->second.hasSample)
+        return EResample::WHOLE; // first frame on this monitor: nothing to reuse yet
 
-    if (m_backgroundDirty)
-        return true; // markBackgroundDirty() mark not yet escalated into a scene-generation bump
+    const auto& glass = entry->second;
 
-    if (m_cachedFromSnapshot != xray)
-        return true; // x-ray switched on or off
+    // Per-monitor generation: covers commit/close-behind-cache invalidation as
+    // well as event bumps.
+    if (g_pGlobalState->getSceneGeneration(monitor) != glass.sceneGeneration)
+        return EResample::WHOLE;
+
+    if (glass.fromSnapshot != xray)
+        return EResample::WHOLE; // x-ray switched on or off
 
     const auto window = m_window.lock();
     if (!window)
-        return true;
+        return EResample::WHOLE;
 
     // Own move/resize animation, re-checked every call rather than latched
     // once: updateWindow() bumps scene generation only at the animation's
@@ -447,16 +592,16 @@ bool CGlassDecoration::wantsBackgroundResample(Render::CRenderContext& ctx, PHLM
     // the same still-interpolating animation needs this live poll to keep
     // resampling.
     if (window->positionAnimation()->isBeingAnimated() || window->sizeAnimation()->isBeingAnimated())
-        return true;
+        return EResample::WHOLE;
 
     // A workspace slide or fade moves the whole scene behind us without any
     // geometry change of our own.
     if (WorkspaceAnimation::anyWorkspaceAnimating(monitor))
-        return true;
+        return EResample::WHOLE;
 
     const auto source = ctx.m_data.currentFB;
-    if (!m_sampleFramebuffer || !source)
-        return true;
+    if (!glass.sample || !source)
+        return EResample::WHOLE;
 
     // Monitor/scale/DPI/HDR change: recompute the size sampleBackground()
     // would allocate this frame (never cached) and compare against the FBO's
@@ -464,16 +609,21 @@ bool CGlassDecoration::wantsBackgroundResample(Render::CRenderContext& ctx, PHLM
     const bool isDark                     = resolveThemeIsDark();
     const std::string preset              = resolvePresetName();
     const SResolveContext resolveContext  = {preset, isDark, config, g_pGlobalState->customPresets};
-    const float blurStrength              = resolvePresetFloat(resolveContext, &SPresetValues::blurStrength, &SOverridableConfig::blurStrength);
-    const int   downscale                 = blurStrength >= GlassRenderer::BLUR_DOWNSCALE_THRESHOLD ? GlassRenderer::BLUR_DOWNSCALE_MAX : 1;
+    const auto blur = GlassRenderer::blurFor(resolveContext);
 
-    const auto required = GlassRenderer::sampleMapFor(windowBox, source->m_size, downscale);
+    const auto required = GlassRenderer::sampleMapFor(windowBox, source->m_size, blur.downscale);
 
-    if (m_sampleFramebuffer->m_size.x != required.width || m_sampleFramebuffer->m_size.y != required.height ||
-        m_sampleFramebuffer->m_drmFormat != source->m_drmFormat)
-        return true;
+    if (glass.sample->m_size.x != required.width || glass.sample->m_size.y != required.height ||
+        glass.sample->m_drmFormat != source->m_drmFormat)
+        return EResample::WHOLE;
 
-    return false;
+    if (!glass.stale.any())
+        return EResample::NONE;
+
+    // The rest of the sample stays: it must be what this frame's settings and place would sample.
+    const bool sameSample = required == glass.map && source->m_size == monitor->m_transformedSize &&
+        GlassRenderer::reachFor(resolveContext, blur, windowBox, monitor->m_scale) == glass.reach && blur.radius == glass.blurRadius;
+    return !glass.stale.whole() && sameSample && areaAllowed(resolveContext, glass, xray) ? EResample::AREA : EResample::WHOLE;
 }
 
 void CGlassDecoration::renderPass(Render::CRenderContext& ctx, PHLMONITOR monitor, const float& alpha, bool xray) {
@@ -501,8 +651,7 @@ void CGlassDecoration::renderPass(Render::CRenderContext& ctx, PHLMONITOR monito
     if (!optBox)
         return;
 
-    if (monitor)
-        Diagnostics::recordWindowGlassDraw(monitor->m_id);
+    Diagnostics::recordWindowGlassDraw(monitor->m_id);
 
     const CBox windowBox = *optBox;
 
@@ -562,12 +711,33 @@ void CGlassDecoration::renderPass(Render::CRenderContext& ctx, PHLMONITOR monito
             damageFocusLight();
     }
 
-    const MONITORID monitorId = monitor ? monitor->m_id : -1; // -1 mirrors Hyprland's own MONITOR_INVALID
+    const MONITORID monitorId = monitor->m_id;
+    auto&           glass     = m_monitorGlass[monitorId];
 
-    if (!wantsBackgroundResample(ctx, monitor, windowBox, xray)) {
+    const auto resample = resampleNeeded(ctx, monitor, windowBox, xray);
+    // nullopt from here: the whole sample
+    const auto plan     = resample == EResample::AREA ? planArea(glass, monitor, glass.stale.change()) : std::nullopt;
+
+    if (resample == EResample::NONE || (plan && plan->output.empty())) {
+        // what changed lies outside what this glass samples on this monitor
+        glass.stale.clear();
         // Background unchanged since the last real sample — reuse it, skip
         // the most expensive GPU work (blit + blur passes) entirely.
         Diagnostics::recordWindowCacheHit(monitorId);
+    } else if (plan) {
+        if (plan->source.copy().subtract(ctx.m_data.damage).empty() &&
+            GlassRenderer::refreshArea(ctx, glass.sample, source, windowBox, *plan, glass.reach, GlassRenderer::blurFor(resolveContext))) {
+            glass.stale.clear();
+            m_lastSampleAt = std::chrono::steady_clock::now();
+            glass.wholeDueAt = m_lastSampleAt + WHOLE_SAMPLE_EVERY;
+            BackgroundDamageObserver::deferResample(*glass.wholeDueAt);
+            Diagnostics::recordWindowCacheMiss(monitorId);
+            Diagnostics::recordWindowAreaResample(monitorId);
+        } else {
+            // not all of it is redrawn this frame: ask for it, draw the cached sample for now
+            damageStale();
+            Diagnostics::recordWindowDeferredResample(monitorId);
+        }
     } else {
         // X-ray never samples the live frame: it holds the windows it hides.
         const auto snapshot = xray ? xraySnapshotCovering(monitor, source, windowBox) : nullptr;
@@ -575,43 +745,40 @@ void CGlassDecoration::renderPass(Render::CRenderContext& ctx, PHLMONITOR monito
                                      GlassRenderer::sampleRegionCovered(windowBox, source, ctx.m_data.damage);
 
         if (covered) {
-            float blurStrength   = resolvePresetFloat(resolveContext, &SPresetValues::blurStrength, &SOverridableConfig::blurStrength);
-            int downscale        = blurStrength >= GlassRenderer::BLUR_DOWNSCALE_THRESHOLD ? GlassRenderer::BLUR_DOWNSCALE_MAX : 1;
+            const auto blur = GlassRenderer::blurFor(resolveContext);
 
-            GlassRenderer::sampleBackground(ctx, m_sampleFramebuffer, xray ? snapshot : source, windowBox, m_sampleMap, downscale);
+            GlassRenderer::sampleBackground(ctx, glass.sample, xray ? snapshot : source, windowBox, glass.map, blur.downscale);
 
             // Only here, on a real (non-cached) sample: blending onto a cache-hit
             // frame would double-composite our own content over an already-blurred FBO.
             if (m_lastSelfSample > 0.0f)
-                GlassRenderer::blendOwnContent(ctx, m_sampleFramebuffer, window, monitor, windowBox,
-                                               m_sampleMap, m_lastSelfSample, cornerRadius, roundingPower);
+                GlassRenderer::blendOwnContent(ctx, glass.sample, window, monitor, windowBox,
+                                               glass.map, m_lastSelfSample, cornerRadius, roundingPower);
 
-            float blurRadius     = blurStrength * 12.0f / downscale;
-            int blurIterations   = std::clamp(static_cast<int>(resolvePresetInt(resolveContext, &SPresetValues::blurIterations, &SOverridableConfig::blurIterations)), 1, 5);
+            GlassRenderer::blurBackground(ctx, glass.sample, blur.radius, blur.iterations, source);
 
-            if (resolveContext.config.blurFold && **resolveContext.config.blurFold) {
-                const GlassRenderer::SFoldedBlur folded = GlassRenderer::foldBlurPasses(blurRadius, blurIterations);
-                blurRadius     = folded.radius;
-                blurIterations = folded.iterations;
-            }
+            glass.frost.sampleChanged();
+            glass.contrast.sampleChanged();
 
-            GlassRenderer::blurBackground(ctx, m_sampleFramebuffer, blurRadius, blurIterations, source);
-
-            m_frost.sampleChanged();
-            m_contrast.sampleChanged();
-
-            m_hasCachedSample       = true;
-            m_cachedFromSnapshot    = xray;
-            m_lastSceneGeneration   = g_pGlobalState->getSceneGeneration(monitor);
-            m_lastGenerationMonitor = monitorId;
-            m_backgroundDirty       = false;
+            glass.hasSample       = true;
+            glass.fromSnapshot    = xray;
+            glass.sceneGeneration = g_pGlobalState->getSceneGeneration(monitor);
+            glass.reach           = GlassRenderer::reachFor(resolveContext, blur, windowBox, monitorScale);
+            glass.blurRadius      = blur.radius;
+            glass.areaAllowed     = areaAllowed(resolveContext, glass, xray);
+            glass.stale.clear();
+            m_lastSampleAt        = std::chrono::steady_clock::now();
+            glass.wholeSampleAt   = m_lastSampleAt;
+            glass.wholeDueAt.reset();
             Diagnostics::recordWindowCacheMiss(monitorId);
-        } else if (m_hasCachedSample && (!xray || m_cachedFromSnapshot)) {
+        } else if (glass.hasSample && (!xray || glass.fromSnapshot)) {
             // Not enough of the padded box is damaged yet to safely re-sample
             // (would pick up stale pixels outside this frame's damage), or not
             // yet in the x-ray snapshot. Force it into next frame's damage and
             // draw the stale cache for now — a future pass scissors the draw
             // to what's actually damaged.
+            if (glass.stale.any())
+                glass.stale.add(std::nullopt);
             damageEntire();
             Diagnostics::recordWindowDeferredResample(monitorId);
             if (xray)
@@ -629,7 +796,7 @@ void CGlassDecoration::renderPass(Render::CRenderContext& ctx, PHLMONITOR monito
     // the gain over the glass (adaptive_mode); in the default "pixel" mode nothing is measured
     const float            logicalScale = monitorScale > 0.0f ? monitorScale : 1.0f;
     const Vector2D         logicalSize(windowBox.w / logicalScale, windowBox.h / logicalScale);
-    const auto             gain = m_contrast.drive(resolveContext, monitorId, m_sampleFramebuffer, m_sampleMap, source, logicalSize);
+    const auto             gain = glass.contrast.drive(resolveContext, monitorId, glass.sample, glass.map, source, logicalSize);
     // stops once the measure is in and the gain settled
     if (gain.needsFrame)
         damageGlassBox(window);
@@ -638,27 +805,22 @@ void CGlassDecoration::renderPass(Render::CRenderContext& ctx, PHLMONITOR monito
     // shows no window behind the glass, and a fullscreen window has nothing behind it.
     GlassRenderer::SFrostInput frostInput;
     const float                frostSetting = (xray || fsUnrounded) ? 0.0f : frostFor(resolveContext);
-    if (frostSetting > 0.0f || m_frost.active()) {
+    if (frostSetting > 0.0f || glass.frost.active()) {
         const float target =
             frostSetting > 0.0f ? frostSetting * Frost::amountForCoverage(Frost::coveredFraction(window, monitor, windowBox)) : 0.0f;
 
-        // A window spanning two monitors gets a different target on each: it snaps on a
-        // monitor change, or it would ease between them and never settle.
-        const bool sameMonitor = m_frostMonitor == monitorId;
-        m_frostMonitor         = monitorId;
-
         // damage, not a loop: it stops once the amount settles. The sample is unchanged,
         // so no resample is owed and the cache stays valid.
-        if (m_frost.step(target, sameMonitor && hyprlandAnimationsEnabled(), std::chrono::steady_clock::now()))
+        if (glass.frost.step(target, hyprlandAnimationsEnabled(), std::chrono::steady_clock::now()))
             damageFrost();
 
-        if (m_frost.amount() > Frost::MINIMUM_AMOUNT) {
-            const float blurStrength = resolvePresetFloat(resolveContext, &SPresetValues::blurStrength, &SOverridableConfig::blurStrength);
-            const int   downscale    = blurStrength >= GlassRenderer::BLUR_DOWNSCALE_THRESHOLD ? GlassRenderer::BLUR_DOWNSCALE_MAX : 1;
-            // the copy is half the sample's size on top of the sample's own downscale
-            const float radius = frostBlurFor(resolveContext) * 12.0f / (2.0f * downscale);
+        if (glass.frost.amount() > Frost::MINIMUM_AMOUNT) {
+            // in the copy's texels: it is shrunk on top of the sample's own downscale
+            const int   downscale = GlassRenderer::blurFor(resolveContext).downscale;
+            const int   shrink    = GlassRenderer::frostShrink(downscale);
+            const float radius    = frostBlurFor(resolveContext) * 12.0f / static_cast<float>(shrink * downscale);
 
-            if (m_frost.needsBuild(m_sampleFramebuffer, radius)) {
+            if (glass.frost.needsBuild(glass.sample, shrink, radius)) {
                 float frostRadius     = radius;
                 int   frostIterations = Frost::BLUR_ITERATIONS;
                 if (resolveContext.config.blurFold && **resolveContext.config.blurFold) {
@@ -667,23 +829,23 @@ void CGlassDecoration::renderPass(Render::CRenderContext& ctx, PHLMONITOR monito
                     frostIterations = folded.iterations;
                 }
 
-                if (GlassRenderer::buildFrostCopy(ctx, m_sampleFramebuffer, m_frost.copy(), m_frost.temporary(), frostRadius, frostIterations, source)) {
-                    m_frost.built(radius);
+                if (GlassRenderer::buildFrostCopy(ctx, glass.sample, glass.frost.copy(), glass.frost.temporary(), shrink, frostRadius, frostIterations, source)) {
+                    glass.frost.built(radius);
                     Diagnostics::recordFrostRebuild(monitorId);
                 }
             }
 
-            if (!m_frost.needsBuild(m_sampleFramebuffer, radius))
-                frostInput = {m_frost.copy(), m_frost.amount()};
+            if (!glass.frost.needsBuild(glass.sample, shrink, radius))
+                frostInput = {glass.frost.copy(), glass.frost.amount()};
         } else {
-            m_frost.releaseCopy();
+            glass.frost.releaseCopy();
         }
     }
 
-    GlassRenderer::applyGlassEffect(ctx, m_sampleFramebuffer, source,
+    GlassRenderer::applyGlassEffect(ctx, glass.sample, source,
                                      windowBox, glassAlpha,
                                      std::array<float, 4>{cornerRadius, cornerRadius, cornerRadius, cornerRadius},
-                                     roundingPower, m_sampleMap, resolveContext, nullptr, focusLight,
+                                     roundingPower, glass.map, resolveContext, nullptr, focusLight,
                                      frostInput.copy ? &frostInput : nullptr, gain.alpha, &gain.map);
 }
 
@@ -704,12 +866,18 @@ void CGlassDecoration::updateWindow(PHLWINDOW) {
 
     damageEntire();
 
-    if (!g_pGlobalState || resolveEnabled() != EEnabledResolution::Enabled)
+    if (!g_pGlobalState)
         return;
 
     const auto ownWindow = m_window.lock();
+    if (resolveEnabled() != EEnabledResolution::Enabled) {
+        releaseForGlassOff(ownWindow);
+        return;
+    }
     if (!ownWindow)
         return;
+
+    pruneMonitorGlass(ownWindow);
 
     const auto monitor = ownWindow->m_monitor.lock();
     if (!monitor)
@@ -734,20 +902,50 @@ void CGlassDecoration::updateWindow(PHLWINDOW) {
     g_pGlobalState->bumpSceneGeneration(monitor);
 }
 
-void CGlassDecoration::damageEntire() {
+void CGlassDecoration::forEachDrawnMonitor(const std::function<void(const PHLMONITOR&, const CBox&)>& callback) const {
     const auto window = m_window.lock();
     if (!window)
         return;
 
-    // Padded so the render pass re-renders background content (wallpaper,
-    // other windows) in the sampling margin too. Without this, the scissored
-    // render pass leaves stale previous-frame content in the padding area,
-    // causing noise artifacts.
-    const auto box = WindowGeometry::computePaddedGlobalBox(window, GlassRenderer::SAMPLE_PADDING_PX);
-    if (!box)
+    const auto glassBox = WindowGeometry::computePaddedGlobalBox(window, 0.0f);
+    if (!glassBox)
         return;
 
-    g_pHyprRenderer->damageBox(*box);
+    for (const auto& monitor : State::monitorState()->monitors()) {
+        if (!monitor || monitor->isMirror() || (window->m_monitor != monitor && !WindowGeometry::glassReaches(window, monitor)))
+            continue;
+
+        auto box = *glassBox;
+        box.expand(GlassRenderer::SAMPLE_PADDING_PX / monitor->m_scale);
+        callback(monitor, box.translate(-monitor->m_position).scale(monitor->m_scale).round());
+    }
+}
+
+void CGlassDecoration::damageEntire() {
+    // Padded so the render pass re-renders background content (wallpaper, other windows) in
+    // the sampling margin too: otherwise the scissored pass leaves previous-frame content
+    // there, causing noise. Only where glass is drawn: a margin spilling over the gap would
+    // schedule frames on a neighbour monitor that has none.
+    forEachDrawnMonitor([](const PHLMONITOR& monitor, const CBox& sampled) { monitor->addDamage(sampled); });
+}
+
+void CGlassDecoration::damageStale() {
+    forEachDrawnMonitor([this](const PHLMONITOR& monitor, const CBox& sampled) {
+        const auto entry = m_monitorGlass.find(monitor->m_id);
+        if (entry != m_monitorGlass.end() && !entry->second.stale.any())
+            return;
+
+        // The sample reads this frame's framebuffer, which outside the damage still holds our previous
+        // glass: what is damaged is never less than what it reads.
+        if (entry != m_monitorGlass.end()) {
+            if (const auto plan = planArea(entry->second, monitor, entry->second.stale.change())) {
+                monitor->addDamage(plan->screen);
+                return;
+            }
+            entry->second.stale.add(std::nullopt);
+        }
+        monitor->addDamage(sampled);
+    });
 }
 
 eDecorationLayer CGlassDecoration::getDecorationLayer() {

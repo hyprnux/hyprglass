@@ -2,8 +2,10 @@
 
 #include "ContrastMeter.hpp"
 #include "Contour.hpp"
+#include "DrawOrder.hpp"
 #include "GlassRenderer.hpp"
 #include "PluginConfig.hpp"
+#include "ResampleLimit.hpp"
 
 #include <array>
 #include <chrono>
@@ -70,6 +72,11 @@ class CGlassLayerSurface {
     // Content below committed damage in our sample region — resample next frame
     void markBackgroundDirty();
 
+    [[nodiscard]] bool sampledSince(std::chrono::steady_clock::time_point since) const { return m_lastSampleAt >= since; }
+
+    // False for content Hyprland draws after this glass, or that its x-ray snapshot never holds.
+    [[nodiscard]] bool canSample(DrawOrder::EPlane plane) const;
+
     // Applies a mark markBackgroundDirty() owed under the rate limit once its
     // deadline passed, or re-arms the shared timer for it.
     void flushDeferredResample(std::chrono::steady_clock::time_point now);
@@ -122,9 +129,8 @@ class CGlassLayerSurface {
     GlassRenderer::SSampleMap m_sampleMap;
     bool         m_hasCachedSample = false;
     bool         m_backgroundDirty = false;
-    std::chrono::steady_clock::time_point m_lastDirtyMark{};
-    // A mark the rate limit held back: the last change of a burst must still land.
-    std::optional<std::chrono::steady_clock::time_point> m_deferredResampleAt;
+    CResampleLimit m_resampleLimit;
+    std::chrono::steady_clock::time_point m_lastSampleAt{};
 
     // Set at the end of sampleAndRedirect() when currentFB was actually redirected
     // to the temp FBO this frame, cleared by compositeAndRestore() after it reads it.

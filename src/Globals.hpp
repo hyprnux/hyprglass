@@ -14,6 +14,7 @@
 #include <hyprland/src/render/Renderer.hpp>
 #include <hyprland/src/SharedDefs.hpp>
 #include <hyprutils/signal/Listener.hpp>
+#include <array>
 #include <functional>
 #include <memory>
 #include <optional>
@@ -41,7 +42,12 @@ struct SGlobalState {
     std::unordered_map<std::string, SCustomPreset> customPresets;
 
     // Shared blur temp framebuffer (reused across all decorations since they render sequentially)
-    SP<Render::IFramebuffer> blurTempFramebuffer;
+    // A few sizes, latest first: glasses of different sizes refresh in the same frame, and allocating
+    // one anew for each stalls it (measured: up to 12 ms).
+    using TRecentFramebuffers = std::array<SP<Render::IFramebuffer>, 4>;
+    TRecentFramebuffers blurTempFramebuffers;
+    // The unblurred backdrop of a partial blur, whose sample still holds the blurred rest.
+    TRecentFramebuffers blurInputFramebuffers;
 
     // Per-monitor temp FBO for subsurface item glass and layer popup glass, shared
     // serially by every glassed item and popup on that monitor in a frame — a copy
@@ -122,6 +128,19 @@ struct SGlobalState {
             sceneGeneration[mon->m_id]++;
     }
 
+    // Window dim eases with no commit. Layer and item glass follow it through this; window
+    // glass is marked one by one, only where it holds the dimming window.
+    std::unordered_map<MONITORID, uint64_t> dimGeneration;
+
+    void bumpDimGeneration(const PHLMONITOR& mon) {
+        if (mon)
+            dimGeneration[mon->m_id]++;
+    }
+    uint64_t getLayerSceneGeneration(const PHLMONITOR& mon) const {
+        const auto it = mon ? dimGeneration.find(mon->m_id) : dimGeneration.end();
+        return getSceneGeneration(mon) + (it != dimGeneration.end() ? it->second : 0);
+    }
+
     // Render-order fingerprint: a per-monitor running hash folded from the
     // monitor's fade-outs and every glass-eligible window's identity/geometry/alpha
     // in z-order, compared frame to frame to catch stacking/membership changes
@@ -130,6 +149,7 @@ struct SGlobalState {
     struct SRenderFingerprint {
         size_t runningHash = 0;
         size_t lastHash    = 0;
+        bool   sceneDrawn  = false; // the frame ran its window pass, so the hash is whole
     };
     std::unordered_map<MONITORID, SRenderFingerprint> renderFingerprints;
 
@@ -140,6 +160,17 @@ struct SGlobalState {
     struct SWatchedSurface {
         Hyprutils::Signal::CHyprSignalListener commit;
         Hyprutils::Signal::CHyprSignalListener destroy;
+        CBox                                   drawnAt; // layout box as of its last commit, empty when not drawn
+
+        // The damage of the states on their way to that commit: of a dmabuf's, nothing is left by then,
+        // Hyprland's own listener has taken it.
+        struct SCommitted {
+            WP<SSurfaceState> state; // expires once applied, or merged into the one before
+            CRegion           damage, bufferDamage;
+        };
+        Hyprutils::Signal::CHyprSignalListener stateCommit;
+        std::vector<SCommitted>                committed;
+        bool                                   committedKnown = false; // no state is missing from it
     };
     std::vector<Hyprutils::Signal::CHyprSignalListener>         observerListeners;
     std::unordered_map<WP<CWLSurfaceResource>, SWatchedSurface> watchedSurfaces;

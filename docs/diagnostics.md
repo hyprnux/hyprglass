@@ -28,6 +28,8 @@ hyprglass stats
   eDP-1          per frame: 0.47 win draws, 0.22 layer draws, 0.06 sub draws, 0.77 blur passes, 0.006 sampled mpx, 0.003 glass mpx
 ```
 
+`win_area` and `blurred_mpx`, at the end of the row, count the [partial blurs](partial-blur.md#counters) and the area all blur passes wrote.
+
 `contrast_pass` and `contrast_read` count the passes and readbacks of [text contrast](adaptive-contrast.md#diagnostics).
 
 `hyprctl hyprglass items` lists every live subsurface glass item (`hyprglass_item_v1` protocol), its resolved preset and the box/radii it last drew with:

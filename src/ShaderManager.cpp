@@ -104,12 +104,10 @@ bool CShaderManager::compileGlassProgram(SGlassProgram& glass, GlassFeatureMask 
     return true;
 }
 
-bool CShaderManager::compileBlurShader() {
-    if (!blurShader->createProgram(
-            g_pHyprOpenGL->m_shaders->TEXVERTSRC,
-            loadShaderSource("gaussianblur.frag"),
-            true
-        )) {
+bool CShaderManager::compileBlurShaders() {
+    const auto& vertex = g_pHyprOpenGL->m_shaders->TEXVERTSRC;
+    if (!blurShader->createProgram(vertex, loadShaderSource("gaussianblur.frag"), true) ||
+        !quarterShader->createProgram(vertex, loadShaderSource("quartersample.frag"), true)) {
         HyprlandAPI::addNotification(PHANDLE,
             std::format("[{}] Failed to compile blur shader, glass is off until the plugin is reloaded", PLUGIN_NAME),
             CHyprColor{1.0, 0.2, 0.2, 1.0}, 5000);
@@ -120,6 +118,11 @@ bool CShaderManager::compileBlurShader() {
 
     blurUniforms.direction = glGetUniformLocation(program, "direction");
     blurUniforms.radius    = glGetUniformLocation(program, "blurRadius");
+
+    quarterUniforms.pixelsPerTexel = glGetUniformLocation(quarterShader->program(), "pixelsPerTexel");
+    quarterUniforms.originPx       = glGetUniformLocation(quarterShader->program(), "originPx");
+    quarterUniforms.readPx         = glGetUniformLocation(quarterShader->program(), "readPx");
+    quarterUniforms.invSourceSize  = glGetUniformLocation(quarterShader->program(), "invSourceSize");
 
     return true;
 }
@@ -234,7 +237,7 @@ void CShaderManager::initializeIfNeeded() {
         return;
     }
 
-    m_initialized   = compileBlurShader();
+    m_initialized   = compileBlurShaders();
     m_compileFailed = !m_initialized;
 }
 
@@ -264,6 +267,7 @@ void CShaderManager::destroy() noexcept {
         variant.shader->destroy();
     m_glassVariants.clear();
     blurShader->destroy();
+    quarterShader->destroy();
     if (m_contourCompiled) {
         m_contour.seed->destroy();
         m_contour.edt->destroy();

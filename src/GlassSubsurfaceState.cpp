@@ -105,7 +105,7 @@ bool CGlassSubsurfaceState::wantsBackgroundResample(PHLMONITOR monitor, const CB
     const bool movedOrResized = pixelBox.x != m_lastPixelBox.x || pixelBox.y != m_lastPixelBox.y ||
                                 pixelBox.w != m_lastPixelBox.w || pixelBox.h != m_lastPixelBox.h;
 
-    return !m_hasCachedSample || g_pGlobalState->getSceneGeneration(monitor) != m_lastSceneGeneration || movedOrResized;
+    return !m_hasCachedSample || g_pGlobalState->getLayerSceneGeneration(monitor) != m_lastSceneGeneration || movedOrResized;
 }
 
 void CGlassSubsurfaceState::sampleAndRedirect(Render::CRenderContext& ctx, PHLMONITOR monitor, const CBox& pixelBox, float alpha) {
@@ -127,7 +127,7 @@ void CGlassSubsurfaceState::sampleAndRedirect(Render::CRenderContext& ctx, PHLMO
     Diagnostics::CScopedStageTimer stageTimer(ctx, Diagnostics::EStage::SubsurfaceSample);
     const MONITORID monitorId = monitor ? monitor->m_id : -1; // -1 mirrors Hyprland's own MONITOR_INVALID
 
-    const uint64_t currentGeneration = g_pGlobalState->getSceneGeneration(monitor);
+    const uint64_t currentGeneration = g_pGlobalState->getLayerSceneGeneration(monitor);
     const bool     backgroundChanged = wantsBackgroundResample(monitor, pixelBox);
 
     const bool sampleCovered = !backgroundChanged ||
@@ -149,21 +149,10 @@ void CGlassSubsurfaceState::sampleAndRedirect(Render::CRenderContext& ctx, PHLMO
         const std::string      preset          = resolvePresetName();
         const SResolveContext  resolveContext  = {preset, isDark, g_pGlobalState->config, g_pGlobalState->customPresets};
 
-        float blurStrength = resolvePresetFloat(resolveContext, &SPresetValues::blurStrength, &SOverridableConfig::blurStrength);
-        int   downscale    = blurStrength >= GlassRenderer::BLUR_DOWNSCALE_THRESHOLD ? GlassRenderer::BLUR_DOWNSCALE_MAX : 1;
+        const auto blur = GlassRenderer::blurFor(resolveContext);
 
-        GlassRenderer::sampleBackground(ctx, m_sampleFramebuffer, source, pixelBox, m_sampleMap, downscale);
-
-        float blurRadius     = blurStrength * 12.0f / downscale;
-        int   blurIterations = std::clamp(static_cast<int>(resolvePresetInt(resolveContext, &SPresetValues::blurIterations, &SOverridableConfig::blurIterations)), 1, 5);
-
-        if (resolveContext.config.blurFold && **resolveContext.config.blurFold) {
-            const auto folded = GlassRenderer::foldBlurPasses(blurRadius, blurIterations);
-            blurRadius        = folded.radius;
-            blurIterations    = folded.iterations;
-        }
-
-        GlassRenderer::blurBackground(ctx, m_sampleFramebuffer, blurRadius, blurIterations, source);
+        GlassRenderer::sampleBackground(ctx, m_sampleFramebuffer, source, pixelBox, m_sampleMap, blur.downscale);
+        GlassRenderer::blurBackground(ctx, m_sampleFramebuffer, blur.radius, blur.iterations, source);
 
         m_contrast.sampleChanged();
 

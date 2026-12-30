@@ -1,5 +1,7 @@
 #pragma once
 
+#include "BlurPlan.hpp"
+#include "PartialBlur.hpp"
 #include "PluginConfig.hpp"
 #include "SurfaceContrast.hpp"
 
@@ -19,34 +21,6 @@
 namespace GlassRenderer {
 
 inline constexpr int SAMPLE_PADDING_PX = 60;
-
-// Maximum downscale factor for blur sampling. Half-res (2) is 4x cheaper
-// per blur pass. Only applied when blur is strong enough to hide the lower
-// resolution — weak blur at half-res shows visible pixelation.
-inline constexpr int   BLUR_DOWNSCALE_MAX       = 2;
-inline constexpr float BLUR_DOWNSCALE_THRESHOLD = 0.35f; // min blur_strength for downscale
-
-// Tap cap in gaussianblur.frag's `min(int(ceil(blurRadius)), 8)` (Shaders.hpp) — the
-// per-pass radius where taps stop tracking radius 1:1 and the shader's designed ~3 sigma
-// coverage starts truncating. Named here so foldBlurPasses() cannot drift from the shader's cap.
-inline constexpr float BLUR_SHADER_TAP_CAP = 8.0f;
-
-// Result of folding N blur passes at a fixed radius into fewer, larger-radius passes.
-// See foldBlurPasses().
-struct SFoldedBlur {
-    float radius;
-    int   iterations;
-};
-
-// Gaussian semigroup identity: N passes at `radius` produce the same total blur as one pass
-// at `radius * sqrt(N)`, so N passes of sigma compound rather than average (blurBackground()
-// reuses the same radius every pass). Finds the smallest pass count N' whose own per-pass
-// radius (r_total / sqrt(N')) stays at or under the shader's tap cap, preserving the
-// requested total blur while cutting fetches. Only ever returns fewer passes than requested:
-// when the derived N' would be >= the input iterations (the fold would cost the same amount
-// of work or more — e.g. a wide single-pass radius needing many passes to stay untruncated),
-// the input is returned unchanged.
-[[nodiscard]] SFoldedBlur foldBlurPasses(float radius, int iterations) noexcept;
 
 // Above half the smaller side the bezel already covers the whole glass, so a larger
 // edge_thickness_px could only flatten the centre's falloff further.
@@ -151,6 +125,7 @@ struct SSampleMap {
     Vector2D uvScale{1.0, 1.0};
 
     [[nodiscard]] CBox toSample(const CBox& framebufferBox) const;
+    bool               operator==(const SSampleMap&) const = default;
 };
 
 // adaptive_mode = local: the small map of the backdrop the glass shader reads (see ContrastMeter.hpp). texture 0 = none: the
@@ -177,8 +152,23 @@ struct SAdaptiveMap {
 // `damage`. `box` is in framebuffer pixels, not the logical space boundingBox() pads in.
 [[nodiscard]] bool sampleRegionCovered(const CBox& box, const SP<Render::IFramebuffer>& source, const CRegion& damage);
 
+// area: only these texels are read, the rest of the framebuffer is left as it is; null reads them all.
 void sampleBackground(Render::CRenderContext& ctx, SP<Render::IFramebuffer>& sampleFramebuffer,
-                       SP<Render::IFramebuffer> sourceFramebuffer, CBox box, SSampleMap& outMap, int downscale = 1);
+                       SP<Render::IFramebuffer> sourceFramebuffer, CBox box, SSampleMap& outMap, int downscale = 1,
+                       const CRegion* area = nullptr);
+
+// The blur of a style's settings; every glass that samples uses it.
+[[nodiscard]] SBlur blurFor(const SResolveContext& resolveContext);
+
+// How far a change behind an unmasked glass over `box` (framebuffer pixels) shows, for a partial blur.
+[[nodiscard]] PartialBlur::SReach reachFor(const SResolveContext& resolveContext, const SBlur& blur, const CBox& box, float monitorScale);
+
+[[nodiscard]] PartialBlur::SGrid gridOf(const SSampleMap& map, const Vector2D& framebufferSize);
+
+// Samples and blurs only `plan` of a sample that is right everywhere else (see PartialBlur.hpp); every texel
+// it writes is what a whole blur would write there. False when nothing was written.
+bool refreshArea(Render::CRenderContext& ctx, const SP<Render::IFramebuffer>& sample, const SP<Render::IFramebuffer>& source, const CBox& box,
+                 const PartialBlur::SPlan& plan, const PartialBlur::SReach& reach, const SBlur& blur);
 
 // Draws the window's own committed surfaces over the sampled background, so the
 // blur that follows works on a mix of the desktop and the window's own content.
@@ -194,11 +184,11 @@ void blurBackground(Render::CRenderContext& ctx, SP<Render::IFramebuffer> sample
                      int iterations, SP<Render::IFramebuffer> callerFramebuffer,
                      SP<Render::IFramebuffer>* temporaryFramebuffer = nullptr);
 
-// The frosted copy of a window's sample (see Frost.hpp): the sample at half its size, blurred
-// further by radius (in that smaller framebuffer's pixels). `copy` and `temporary` are the caller's,
+// The frosted copy of a window's sample (see Frost.hpp): the sample at its size over `shrink`,
+// blurred further by radius (in that framebuffer's pixels). `copy` and `temporary` are the caller's,
 // allocated here and reused while the size holds. callerFramebuffer is left bound, as blurBackground() does.
 bool buildFrostCopy(Render::CRenderContext& ctx, const SP<Render::IFramebuffer>& sample, SP<Render::IFramebuffer>& copy,
-                    SP<Render::IFramebuffer>& temporary, float radius, int iterations,
+                    SP<Render::IFramebuffer>& temporary, int shrink, float radius, int iterations,
                     const SP<Render::IFramebuffer>& callerFramebuffer);
 
 // What a window's glass draw needs for frost: the frosted copy and how much of it shows (0..1).

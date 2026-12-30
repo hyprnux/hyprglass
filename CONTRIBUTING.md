@@ -47,7 +47,7 @@ Review the whole diff against these, in this order:
 2. GPU cost: extra passes, sampled area, resamples, frames redrawn at rest, memory per surface
 3. No work while the option is off
 4. Config compatibility: defaults unchanged, an existing config renders as before
-5. Tests: `make test` and `make test-contrast` pass, and new maths comes with its test
+5. Tests: `make test`, `make test-contrast` and `make test-sampling` pass, and new maths comes with its test
 6. README and docs follow the README rule
 7. The commit subject follows the commit rules
 8. The whole diff, read once more

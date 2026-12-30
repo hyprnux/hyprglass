@@ -1,5 +1,7 @@
 #pragma once
 
+#include "MonitorReach.hpp"
+
 #include <hyprland/src/desktop/view/window/Window.hpp>
 #include <hyprland/src/desktop/view/window/WindowPresentation.hpp>
 #include <hyprland/src/render/OpenGL.hpp>
@@ -26,6 +28,13 @@ namespace WindowGeometry {
     box.scale(monitor->m_scale);
     box.round();
     return box;
+}
+
+// True when some of the window's glass lands on the monitor. A floating window's shadow alone
+// makes Hyprland draw it on a neighbour, where its glass is entirely off screen.
+[[nodiscard]] inline bool glassReaches(PHLWINDOW window, PHLMONITOR monitor) {
+    const auto box = computeWindowBox(window, monitor);
+    return box && MonitorReach::reaches(*box, monitor->m_transformedSize);
 }
 
 // Global-logical box (no monitor translate, no scale) — layout coordinates,
