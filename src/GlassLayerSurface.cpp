@@ -361,16 +361,10 @@ void CGlassLayerSurface::markBackgroundDirty() {
     const auto& config = g_pGlobalState->config;
     const int64_t fps = config.layersLiveResampleFps ? **config.layersLiveResampleFps : 0;
     const auto now = std::chrono::steady_clock::now();
-    if (fps > 0) {
-        const auto interval = std::chrono::nanoseconds(1'000'000'000 / fps);
-        if (now - m_lastDirtyMark < interval) {
-            m_deferredResampleAt = m_lastDirtyMark + interval;
-            BackgroundDamageObserver::deferResample(*m_deferredResampleAt);
-            return;
-        }
+    if (!m_resampleLimit.allows(now, fps)) {
+        BackgroundDamageObserver::deferResample(*m_resampleLimit.dueAt());
+        return;
     }
-    m_deferredResampleAt.reset();
-    m_lastDirtyMark = now;
 
     m_backgroundDirty = true;
     // damage the full sample region: outside the committed area the framebuffer
@@ -404,15 +398,16 @@ void CGlassLayerSurface::flushDeferredResample(std::chrono::steady_clock::time_p
             break;
     }
 
-    if (!m_deferredResampleAt)
+    const auto dueAt = m_resampleLimit.dueAt();
+    if (!dueAt)
         return;
 
-    if (now < *m_deferredResampleAt) {
-        BackgroundDamageObserver::deferResample(*m_deferredResampleAt);
+    if (now < *dueAt) {
+        BackgroundDamageObserver::deferResample(*dueAt);
         return;
     }
 
-    m_deferredResampleAt.reset();
+    m_resampleLimit.clearDue();
     markBackgroundDirty();
 }
 

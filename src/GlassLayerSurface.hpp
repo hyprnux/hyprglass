@@ -5,6 +5,7 @@
 #include "DrawOrder.hpp"
 #include "GlassRenderer.hpp"
 #include "PluginConfig.hpp"
+#include "ResampleLimit.hpp"
 
 #include <array>
 #include <chrono>
@@ -128,10 +129,8 @@ class CGlassLayerSurface {
     GlassRenderer::SSampleMap m_sampleMap;
     bool         m_hasCachedSample = false;
     bool         m_backgroundDirty = false;
-    std::chrono::steady_clock::time_point m_lastDirtyMark{};
+    CResampleLimit m_resampleLimit;
     std::chrono::steady_clock::time_point m_lastSampleAt{};
-    // A mark the rate limit held back: the last change of a burst must still land.
-    std::optional<std::chrono::steady_clock::time_point> m_deferredResampleAt;
 
     // Set at the end of sampleAndRedirect() when currentFB was actually redirected
     // to the temp FBO this frame, cleared by compositeAndRestore() after it reads it.

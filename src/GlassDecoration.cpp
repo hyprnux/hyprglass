@@ -482,34 +482,34 @@ void CGlassDecoration::markBackgroundDirty(const std::optional<CRegion>& changed
     const auto& config = g_pGlobalState->config;
     const int64_t fps = config.windowsLiveResampleFps ? **config.windowsLiveResampleFps : 0;
     const auto now = std::chrono::steady_clock::now();
-    if (fps > 0 && !owed) {
-        const auto interval = std::chrono::nanoseconds(1'000'000'000 / fps);
-        if (now - m_lastDirtyMark < interval) {
-            if (!m_heldBackSince)
-                m_heldBackSince = now;
-            m_heldBack.add(changed);
-            m_deferredResampleAt = m_lastDirtyMark + interval;
-            BackgroundDamageObserver::deferResample(*m_deferredResampleAt);
-            return;
-        }
+    if (!owed && !m_resampleLimit.allows(now, fps)) {
+        if (!m_heldBackSince)
+            m_heldBackSince = now;
+        m_heldBack.add(changed);
+        BackgroundDamageObserver::deferResample(*m_resampleLimit.dueAt());
+        return;
     }
-    applyDirtyMark(owed ? m_lastDirtyMark : now, changed);
+    applyDirtyMark(changed);
 }
 
-void CGlassDecoration::resampleAfterGlassBelow() {
+void CGlassDecoration::resampleAfterGlassBelow(const CResampleLimit* below) {
     // a deadline already past has no timer coming (observer switched off): it covers nothing
     const auto now = std::chrono::steady_clock::now();
-    if (m_deferredResampleAt && *m_deferredResampleAt > now) {
+    if (m_resampleLimit.dueAt() && *m_resampleLimit.dueAt() > now) {
         m_heldBack.add(std::nullopt);
         return;
     }
-    if (!std::ranges::all_of(m_monitorGlass, [](const auto& entry) { return entry.second.stale.whole(); }))
-        applyDirtyMark(now, std::nullopt);
+    if (!std::ranges::all_of(m_monitorGlass, [](const auto& entry) { return entry.second.stale.whole(); })) {
+        if (below)
+            m_resampleLimit.follow(*below);
+        else
+            m_resampleLimit.restart(now);
+        applyDirtyMark(std::nullopt);
+    }
 }
 
-void CGlassDecoration::applyDirtyMark(std::chrono::steady_clock::time_point now, const std::optional<CRegion>& changed) {
-    m_deferredResampleAt.reset();
-    m_lastDirtyMark = now;
+void CGlassDecoration::applyDirtyMark(const std::optional<CRegion>& changed) {
+    m_resampleLimit.clearDue();
     m_heldBack.add(changed);
 
     const auto& config = g_pGlobalState->config;
@@ -522,7 +522,7 @@ void CGlassDecoration::applyDirtyMark(std::chrono::steady_clock::time_point now,
 
     // glass above that sampled while this change waited holds our old glass, and no commit says so
     if (const auto since = std::exchange(m_heldBackSince, std::nullopt))
-        BackgroundDamageObserver::markGlassAbove(m_window.lock(), *since);
+        BackgroundDamageObserver::markGlassAbove(m_window.lock(), *since, &m_resampleLimit);
 }
 
 void CGlassDecoration::flushDeferredResample(std::chrono::steady_clock::time_point now) {
@@ -540,19 +540,21 @@ void CGlassDecoration::flushDeferredResample(std::chrono::steady_clock::time_poi
         m_heldBackSince = std::min(m_heldBackSince.value_or(*since), *since);
         for (auto& [_, glass] : m_monitorGlass)
             glass.wholeDueAt.reset();
-        applyDirtyMark(now, std::nullopt);
+        m_resampleLimit.restart(now);
+        applyDirtyMark(std::nullopt);
         return;
     }
 
-    if (!m_deferredResampleAt)
+    const auto dueAt = m_resampleLimit.dueAt();
+    if (!dueAt)
         return;
 
-    if (now < *m_deferredResampleAt) {
-        BackgroundDamageObserver::deferResample(*m_deferredResampleAt);
+    if (now < *dueAt) {
+        BackgroundDamageObserver::deferResample(*dueAt);
         return;
     }
 
-    m_deferredResampleAt.reset();
+    m_resampleLimit.clearDue();
     const auto changed = m_heldBack.change();
     m_heldBack.clear();
     markBackgroundDirty(changed);

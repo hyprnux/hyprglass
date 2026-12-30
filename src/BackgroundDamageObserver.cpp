@@ -709,7 +709,7 @@ void BackgroundDamageObserver::deferResample(std::chrono::steady_clock::time_poi
     timer->updateTimeout(delay);
 }
 
-void BackgroundDamageObserver::markGlassAbove(const PHLWINDOW& below, std::chrono::steady_clock::time_point since) {
+void BackgroundDamageObserver::markGlassAbove(const PHLWINDOW& below, std::chrono::steady_clock::time_point since, const CResampleLimit* limit) {
     if (!g_pGlobalState)
         return;
     const auto box = WindowGeometry::computePaddedGlobalBox(below, 0.0f);
@@ -722,7 +722,7 @@ void BackgroundDamageObserver::markGlassAbove(const PHLWINDOW& below, std::chron
         auto*      above  = decoration.get();
         const auto window = above ? above->getOwner() : PHLWINDOW{};
         if (window && (window != below || drawnTwice(below)) && above->sampledSince(since) && canBeInSample(commit, *above, window))
-            above->resampleAfterGlassBelow();
+            above->resampleAfterGlassBelow(limit);
     }
     for (const auto& [_, state] : g_pGlobalState->layerSurfaces) {
         const auto layer = state->getLayerSurface();

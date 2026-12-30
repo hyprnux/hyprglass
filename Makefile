@@ -115,11 +115,15 @@ $(TEST_DIR)/monitor-reach-test: tests/MonitorReachTest.cpp src/MonitorReach.hpp 
 $(TEST_DIR)/partial-blur-test: tests/PartialBlurTest.cpp src/PartialBlur.hpp | $(TEST_DIR)
 	@$(CXX) -g -O1 -std=c++23 -Wall -Wextra -Isrc $(shell pkg-config --cflags hyprutils pixman-1) tests/PartialBlurTest.cpp -o $@ $(shell pkg-config --libs hyprutils pixman-1)
 
-# which glass can have what in its sample, and how much of it a change takes: draw order, monitor reach and partial blur
-test-sampling: $(TEST_DIR)/draw-order-test $(TEST_DIR)/monitor-reach-test $(TEST_DIR)/partial-blur-test
+$(TEST_DIR)/resample-limit-test: tests/ResampleLimitTest.cpp src/ResampleLimit.hpp | $(TEST_DIR)
+	@$(CXX) -g -O1 -std=c++23 -Wall -Wextra -Isrc tests/ResampleLimitTest.cpp -o $@
+
+# which glass can have what in its sample, when it is taken and how much of it a change takes
+test-sampling: $(TEST_DIR)/draw-order-test $(TEST_DIR)/monitor-reach-test $(TEST_DIR)/partial-blur-test $(TEST_DIR)/resample-limit-test
 	$(TEST_DIR)/draw-order-test
 	$(TEST_DIR)/monitor-reach-test
 	$(TEST_DIR)/partial-blur-test
+	$(TEST_DIR)/resample-limit-test
 
 test: $(TEST_DIR)/memfd-load-test $(TEST_DIR)/libmemfd-test-a.so $(TEST_DIR)/libmemfd-test-b.so
 	$(TEST_DIR)/memfd-load-test $(TEST_DIR)/libmemfd-test-a.so $(TEST_DIR)/libmemfd-test-b.so

@@ -5,6 +5,7 @@
 #include "GlassRenderer.hpp"
 #include "PartialBlur.hpp"
 #include "PluginConfig.hpp"
+#include "ResampleLimit.hpp"
 
 #include <chrono>
 #include <functional>
@@ -80,7 +81,8 @@ class CGlassDecoration : public IHyprWindowDecoration {
 
     // Glass below is redrawn next frame: sample it in that same frame, past our own rate limit,
     // or we lag one interval and owe it again. A resample already waiting on the limit covers it.
-    void resampleAfterGlassBelow();
+    // `below`: the limit the glass below samples by, when it held the change back.
+    void resampleAfterGlassBelow(const CResampleLimit* below);
 
     // False while every sample comes from the x-ray snapshot, which holds no window.
     [[nodiscard]] bool samplesWindows() const;
@@ -135,7 +137,7 @@ class CGlassDecoration : public IHyprWindowDecoration {
     [[nodiscard]] static std::optional<PartialBlur::SPlan> planArea(const SMonitorGlass& glass, const PHLMONITOR& monitor,
                                                                     const std::optional<CRegion>& changed);
 
-    void applyDirtyMark(std::chrono::steady_clock::time_point now, const std::optional<CRegion>& changed);
+    void applyDirtyMark(const std::optional<CRegion>& changed);
     // Damages what the owed samples read and show, on each monitor.
     void damageStale();
     // The monitors this window's glass is drawn on, with its sampled box there in framebuffer pixels.
@@ -150,9 +152,7 @@ class CGlassDecoration : public IHyprWindowDecoration {
     Vector2D m_lastPosition;
     Vector2D m_lastSize;
 
-    std::chrono::steady_clock::time_point m_lastDirtyMark{};
-    // A mark the rate limit held back: the last change of a burst must still land.
-    std::optional<std::chrono::steady_clock::time_point> m_deferredResampleAt;
+    CResampleLimit m_resampleLimit;
     // Since when a change has waited on that limit, and the last real sample.
     std::optional<std::chrono::steady_clock::time_point> m_heldBackSince;
     PartialBlur::CStale                                  m_heldBack;
