@@ -152,7 +152,7 @@ hyprctl getoption plugin:hyprglass:layers:enabled   # "set: true" once your valu
 | `enabled` | bool | `true` | Enable/disable the effect globally. Per-window tags override this. |
 | `manage_window_blur` | bool | `true` | Automatically set the `no_blur` property on glassed windows. Glass replaces Hyprland's blur; without `no_blur`, Hyprland's cached-blur optimization (`decoration.blur.new_optimizations`) hides the glass on static windows. Set to `false` to set the `no_blur` window rule yourself (`hl.window_rule({ match = { class = "kitty" }, no_blur = true })`). |
 | `skip_opaque_windows` | bool | `true` | Skip glass under an opaque window — it would be invisible anyway, so skipping it saves GPU. Set to `false` to force glass everywhere. Windows using `self_sample` are never skipped, since their glass shows their own content. |
-| `blur_fold` | bool | `true` | Fewer blur passes with an identical look. Set to `false` to always run `blur_iterations` passes at the configured radius. |
+| `blur_fold` | bool | `true` | [The same blur with less work](docs/blur.md). Set to `false` to always run `blur_iterations` passes at the configured radius. |
 | `default_theme` | string | `dark` | Default theme: `dark` or `light` |
 | `default_preset` | string | `default` | Default preset name |
 | `events.geometry` | bool | `true` | Send `hyprglass>>geometry,ADDRESS,X,Y,W,H` on socket2 each time a floating window moves or resizes. Set to `false` if nothing reads it. |

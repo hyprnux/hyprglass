@@ -516,24 +516,14 @@ void CGlassLayerSurface::sampleAndRedirect(Render::CRenderContext& ctx, PHLMONIT
         const std::string preset              = resolvePresetName();
         const SResolveContext resolveContext  = {preset, isDark, g_pGlobalState->config, g_pGlobalState->customPresets};
 
-        float blurStrength   = resolvePresetFloat(resolveContext, &SPresetValues::blurStrength, &SOverridableConfig::blurStrength);
-        int downscale        = blurStrength >= GlassRenderer::BLUR_DOWNSCALE_THRESHOLD ? GlassRenderer::BLUR_DOWNSCALE_MAX : 1;
+        const auto blur = GlassRenderer::blurFor(resolveContext);
 
-        GlassRenderer::sampleBackground(ctx, m_sampleFramebuffer, xray ? snapshot : source, sampleBox, m_sampleMap, downscale);
+        GlassRenderer::sampleBackground(ctx, m_sampleFramebuffer, xray ? snapshot : source, sampleBox, m_sampleMap, blur.downscale);
         // only here: a deferred or cached frame keeps compositing the old texture
         m_cachedRegionSampleBox = regionSampleBox;
         m_sampledPixelBox       = *layerBox;
 
-        float blurRadius     = blurStrength * 12.0f / downscale;
-        int blurIterations   = std::clamp(static_cast<int>(resolvePresetInt(resolveContext, &SPresetValues::blurIterations, &SOverridableConfig::blurIterations)), 1, 5);
-
-        if (resolveContext.config.blurFold && **resolveContext.config.blurFold) {
-            const GlassRenderer::SFoldedBlur folded = GlassRenderer::foldBlurPasses(blurRadius, blurIterations);
-            blurRadius     = folded.radius;
-            blurIterations = folded.iterations;
-        }
-
-        GlassRenderer::blurBackground(ctx, m_sampleFramebuffer, blurRadius, blurIterations, source);
+        GlassRenderer::blurBackground(ctx, m_sampleFramebuffer, blur.radius, blur.iterations, source);
 
         m_contrast.sampleChanged();
 

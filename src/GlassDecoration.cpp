@@ -815,12 +815,12 @@ void CGlassDecoration::renderPass(Render::CRenderContext& ctx, PHLMONITOR monito
             damageFrost();
 
         if (glass.frost.amount() > Frost::MINIMUM_AMOUNT) {
-            const float blurStrength = resolvePresetFloat(resolveContext, &SPresetValues::blurStrength, &SOverridableConfig::blurStrength);
-            const int   downscale    = blurStrength >= GlassRenderer::BLUR_DOWNSCALE_THRESHOLD ? GlassRenderer::BLUR_DOWNSCALE_MAX : 1;
-            // the copy is half the sample's size on top of the sample's own downscale
-            const float radius = frostBlurFor(resolveContext) * 12.0f / (2.0f * downscale);
+            // in the copy's texels: it is shrunk on top of the sample's own downscale
+            const int   downscale = GlassRenderer::blurFor(resolveContext).downscale;
+            const int   shrink    = GlassRenderer::frostShrink(downscale);
+            const float radius    = frostBlurFor(resolveContext) * 12.0f / static_cast<float>(shrink * downscale);
 
-            if (glass.frost.needsBuild(glass.sample, radius)) {
+            if (glass.frost.needsBuild(glass.sample, shrink, radius)) {
                 float frostRadius     = radius;
                 int   frostIterations = Frost::BLUR_ITERATIONS;
                 if (resolveContext.config.blurFold && **resolveContext.config.blurFold) {
@@ -829,13 +829,13 @@ void CGlassDecoration::renderPass(Render::CRenderContext& ctx, PHLMONITOR monito
                     frostIterations = folded.iterations;
                 }
 
-                if (GlassRenderer::buildFrostCopy(ctx, glass.sample, glass.frost.copy(), glass.frost.temporary(), frostRadius, frostIterations, source)) {
+                if (GlassRenderer::buildFrostCopy(ctx, glass.sample, glass.frost.copy(), glass.frost.temporary(), shrink, frostRadius, frostIterations, source)) {
                     glass.frost.built(radius);
                     Diagnostics::recordFrostRebuild(monitorId);
                 }
             }
 
-            if (!glass.frost.needsBuild(glass.sample, radius))
+            if (!glass.frost.needsBuild(glass.sample, shrink, radius))
                 frostInput = {glass.frost.copy(), glass.frost.amount()};
         } else {
             glass.frost.releaseCopy();

@@ -119,14 +119,35 @@ SGrid gridOf(const SSampleMap& map, const SCase& c) {
     return grid;
 }
 
-// The framebuffer pixels one texel of the blit is filtered from, along one axis. A texel the blit misses is cleared.
+// The framebuffer pixels one texel of the sample is filtered from, along one axis. A texel the blit misses is cleared.
 struct STexel {
-    int   low = 0, high = -1; // high < low: cleared
-    float highWeight = 0.0f;
-    bool  cleared() const { return high < low; }
+    std::array<int, 4>   pixel{};
+    std::array<float, 4> weight{};
+    int                  taps = 0; // 0: cleared
+    bool                 cleared() const { return taps == 0; }
+
+    // one filtered read at `at`, where pixel centres are whole numbers, of the pixels first to last
+    void read(double at, float share, int first, int last) {
+        int    low    = static_cast<int>(std::floor(at));
+        double weight = at - low;
+        if (weight > 1.0 - 1.0 / 512) { // below what a filter unit resolves
+            low++;
+            weight = 0.0;
+        } else if (weight < 1.0 / 512)
+            weight = 0.0;
+        add(std::clamp(low, first, last), static_cast<float>(1.0 - weight) * share);
+        if (weight > 0.0)
+            add(std::clamp(low + 1, first, last), static_cast<float>(weight) * share);
+    }
+
+  private:
+    void add(int at, float share) {
+        pixel[taps]    = at;
+        weight[taps++] = share;
+    }
 };
 
-std::vector<STexel> blitAxis(int texels, int readFrom, int readTo, int mapFrom, int mapTo, float scale, int framebuffer) {
+std::vector<STexel> blitAxis(int texels, int readFrom, int readTo, int mapFrom, int mapTo, float scale, int framebuffer, bool quarter) {
     int from = readFrom, to = readTo;
     int dstFrom = static_cast<int>((from - mapFrom) * scale);
     int dstTo   = texels - static_cast<int>((mapTo - to) * scale);
@@ -141,16 +162,12 @@ std::vector<STexel> blitAxis(int texels, int readFrom, int readTo, int mapFrom, 
 
     std::vector<STexel> axis(texels);
     for (int t = std::max(0, dstFrom); t < std::min(texels, dstTo); t++) {
-        // GL_LINEAR: the texel's centre mapped into the source, between the two nearest pixel centres
-        const double at     = from + (t + 0.5 - dstFrom) * (to - from) / (dstTo - dstFrom) - 0.5;
-        int          low    = static_cast<int>(std::floor(at));
-        double       weight = at - low;
-        if (weight > 1.0 - 1.0 / 512) { // below what a filter unit resolves
-            low++;
-            weight = 0.0;
-        } else if (weight < 1.0 / 512)
-            weight = 0.0;
-        axis[t] = {std::clamp(low, 0, framebuffer - 1), std::clamp(weight > 0.0 ? low + 1 : low, 0, framebuffer - 1), static_cast<float>(weight)};
+        if (quarter) { // quartersample.frag: two filtered reads, a pixel to each side of the texel's centre
+            const double at = (t + 0.5) / scale + mapFrom - 0.5;
+            axis[t].read(at - 1.0, 0.5f, from, to - 1);
+            axis[t].read(at + 1.0, 0.5f, from, to - 1);
+        } else // GL_LINEAR: the texel's centre mapped into the source, between the two nearest pixel centres
+            axis[t].read(from + (t + 0.5 - dstFrom) * (to - from) / (dstTo - dstFrom) - 0.5, 1.0f, 0, framebuffer - 1);
     }
     return axis;
 }
@@ -161,15 +178,16 @@ struct SBlit {
 
 // sampleBackground() truncates its destination offset once for the padding the read leaves out and again for the part
 // off the framebuffer. Both at one end, at half resolution, put the blit up to two texels before the grid's place.
+// quartersample.frag places each texel by the grid itself: there it only decides which texels are drawn.
 bool truncatedTwice(const SSampleMap& map, const SCase& c) {
-    return c.downscale > 1 &&
+    return c.downscale == 2 &&
         ((map.readX0 > map.srcX0 && map.readX0 < 0) || (map.readX1 < map.srcX1 && map.readX1 > c.framebufferWidth) ||
          (map.readY0 > map.srcY0 && map.readY0 < 0) || (map.readY1 < map.srcY1 && map.readY1 > c.framebufferHeight));
 }
 
 SBlit blitOf(const SSampleMap& map, const SCase& c) {
-    return {blitAxis(map.width, map.readX0, map.readX1, map.srcX0, map.srcX1, map.scaleX, c.framebufferWidth),
-            blitAxis(map.height, map.readY0, map.readY1, map.srcY0, map.srcY1, map.scaleY, c.framebufferHeight)};
+    return {blitAxis(map.width, map.readX0, map.readX1, map.srcX0, map.srcX1, map.scaleX, c.framebufferWidth, c.downscale == 4),
+            blitAxis(map.height, map.readY0, map.readY1, map.srcY0, map.srcY1, map.scaleY, c.framebufferHeight, c.downscale == 4)};
 }
 
 // Values, or flags saying "depends on a pixel or texel that is not what it should be".
@@ -209,10 +227,13 @@ void blit(const SPixels& framebuffer, SPixels& sample, const SBlit& axes, const 
             sample.row(y)[x] = 0.0f;
             return;
         }
-        const float *above = framebuffer.row(v.low), *below = framebuffer.row(v.high);
-        const float  top    = above[h.low] + (above[h.high] - above[h.low]) * h.highWeight;
-        const float  bottom = below[h.low] + (below[h.high] - below[h.low]) * h.highWeight;
-        sample.row(y)[x]    = top + (bottom - top) * v.highWeight;
+        float sum = 0.0f;
+        for (int j = 0; j < v.taps; j++) {
+            const float* row = framebuffer.row(v.pixel[j]);
+            for (int i = 0; i < h.taps; i++)
+                sum += row[h.pixel[i]] * h.weight[i] * v.weight[j];
+        }
+        sample.row(y)[x] = sum;
     });
 }
 
@@ -331,8 +352,9 @@ int sourceShortBy(const SPlan& plan, const SBlit& axes, const SCase& c) {
         const STexel &tx = axes.x[x], &ty = axes.y[y];
         if (tx.cleared() || ty.cleared())
             return;
-        for (const int py : {ty.low, ty.high}) {
-            for (const int px : {tx.low, tx.high}) {
+        for (int j = 0; j < ty.taps; j++) {
+            for (int i = 0; i < tx.taps; i++) {
+                const int px = tx.pixel[i], py = ty.pixel[j];
                 if (source.row(py)[px])
                     continue;
                 int nearest = c.framebufferWidth + c.framebufferHeight;
@@ -352,8 +374,10 @@ SFlags touchedBy(const SCase& c, const SBlit& axes, const SKernel& kernel, int i
     SFlags       touched(static_cast<int>(axes.x.size()), static_cast<int>(axes.y.size()), 0);
     forEachIn(CRegion(0, 0, touched.width, touched.height), touched.width, touched.height, [&](int x, int y) {
         const STexel &tx = axes.x[x], &ty = axes.y[y];
-        if (!tx.cleared() && !ty.cleared())
-            touched.row(y)[x] = changed.row(ty.low)[tx.low] | changed.row(ty.low)[tx.high] | changed.row(ty.high)[tx.low] | changed.row(ty.high)[tx.high];
+        for (int j = 0; j < ty.taps; j++) {
+            for (int i = 0; i < tx.taps; i++)
+                touched.row(y)[x] |= changed.row(ty.pixel[j])[tx.pixel[i]];
+        }
     });
     wholeBlur(touched, kernel, iterations);
     return touched;
@@ -519,7 +543,7 @@ std::vector<SCase> edgeCases() {
     std::vector<SCase> cases;
     int                which = 0;
     for (const auto& window : windows) {
-        for (const int downscale : {1, 2}) {
+        for (const int downscale : {1, 2, 4}) {
             for (int iterations = 1; iterations <= 5; iterations++, which++) {
                 SCase c;
                 c.framebufferWidth  = 240;
@@ -553,11 +577,13 @@ SCase randomCase(std::mt19937& rng, int round, int& scaleUsed) {
     c.height            = between(4, c.framebufferHeight + 60);
     c.x                 = between(1 - c.width, c.framebufferWidth - 1);
     c.y                 = between(1 - c.height, c.framebufferHeight - 1);
-    c.downscale         = 1 + round % 2;
-    c.iterations        = 1 + round / 2 % 5;
-    // as blurFor() gives them: half resolution from strength 0.35 on (radius 2.1 up), full resolution below or when folded
-    if (c.downscale == 2)
-        c.radius = std::uniform_real_distribution<float>(2.1f, round % 3 ? 9.0f : 30.0f)(rng);
+    c.downscale         = 1 << round % 3;
+    c.iterations        = 1 + round / 3 % 5;
+    // as blurFor() gives them: a quarter for a wide blur, half resolution from strength 0.35 on (radius 2.1 up), full below
+    if (c.downscale == 4)
+        c.radius = std::uniform_real_distribution<float>(3.0f, 10.0f)(rng);
+    else if (c.downscale == 2)
+        c.radius = std::uniform_real_distribution<float>(2.1f, round % 5 ? 9.0f : 30.0f)(rng);
     else
         c.radius = round % 9 == 0 ? 0.0f : std::uniform_real_distribution<float>(0.2f, 8.0f)(rng);
     c.lookPx = 2 * c.downscale + between(0, 60);
@@ -616,8 +642,8 @@ void replayPlans() {
     int         contained = 0, sourceCovers = 0, outputCovers = 0, passesClean = 0, shownCovers = 0, values = 0;
     std::string firstContained, firstSource, firstOutput, firstPasses, firstShown, firstValue;
     double      worst = 0.0, worstTwice = 0.0;
-    int         cases = 0, partial = 0, whole = 0, empty = 0, offScreen = 0, noBlur = 0, twice = 0, halfOffScreen = 0;
-    std::array<int, 2> downscales{};
+    int         cases = 0, partial = 0, whole = 0, empty = 0, offScreen = 0, noBlur = 0, twice = 0, halfOffScreen = 0, quarterOffScreen = 0;
+    std::array<int, 3> downscales{};
     std::array<int, 5> iterations{};
     std::array<int, 7> scales{};
 
@@ -649,14 +675,15 @@ void replayPlans() {
         const bool off = c.x < 0 || c.y < 0 || c.x + c.width > c.framebufferWidth || c.y + c.height > c.framebufferHeight;
         offScreen += off;
         halfOffScreen += off && c.downscale == 2 && !o.twice;
+        quarterOffScreen += off && c.downscale == 4;
         noBlur += c.radius <= 0.0f;
-        downscales[c.downscale - 1]++;
+        downscales[c.downscale / 2]++;
         iterations[c.iterations - 1]++;
     };
 
     for (const auto& c : edgeCases())
         run(c);
-    for (int round = 0; round < 480; round++) {
+    for (int round = 0; round < 720; round++) {
         int         scale = -1;
         const SCase c     = randomCase(rng, round, scale);
         if (scale >= 0)
@@ -666,18 +693,18 @@ void replayPlans() {
 
     std::printf("       replay: %d cases (%d partial, %d not worth it, %d nothing), %d off screen, %d without blur, worst difference %.4f/255\n", cases, partial,
                 whole, empty, offScreen, noBlur, worst * 255.0);
-    std::printf("       %d half resolution off screen, plus %d where the blit truncates twice (worst difference there %.4f/255)\n", halfOffScreen, twice,
-                worstTwice * 255.0);
+    std::printf("       %d quarter and %d half resolution off screen, plus %d where the blit truncates twice (worst difference there %.4f/255)\n",
+                quarterOffScreen, halfOffScreen, twice, worstTwice * 255.0);
     const auto report = [](int count, const std::string& first) {
         if (count)
             std::printf("       %d cases, first: %s\n", count, first.c_str());
     };
 
-    check(partial > 100 && whole > 100 && empty > 10 && offScreen > 100 && noBlur > 20 && halfOffScreen > 100 && twice < cases / 4,
-          "the replay covers windows off screen, at half resolution too, and every kind of plan");
+    check(partial > 100 && whole > 100 && empty > 10 && offScreen > 100 && noBlur > 20 && halfOffScreen > 100 && quarterOffScreen > 100 && twice < cases / 4,
+          "the replay covers windows off screen, at half and quarter resolution too, and every kind of plan");
     check(std::ranges::all_of(downscales, [](int n) { return n > 200; }) && std::ranges::all_of(iterations, [](int n) { return n > 80; }) &&
               std::ranges::all_of(scales, [](int n) { return n > 5; }),
-          "the replay covers both resolutions, every iteration count and every monitor scale");
+          "the replay covers every resolution, every iteration count and every monitor scale");
     report(contained, firstContained);
     check(contained == 0, "replay: screen is source and shown, and every area stays inside the sample and what it is read from");
     report(sourceCovers, firstSource);
@@ -690,6 +717,37 @@ void replayPlans() {
     check(shownCovers == 0, "replay: every pixel the glass can read a changed texel from is in shown");
     report(values, firstValue);
     check(values == 0, "replay: with garbage in all the plan does not ask for, the sample is that of a whole blur, within half an 8-bit step");
+}
+
+// The quarter-resolution read, on a sample whose size is a multiple of four: its texels are the 4x4 blocks of the grid.
+void quarterSampleChecks() {
+    SCase c;
+    c.framebufferWidth  = 400;
+    c.framebufferHeight = 300;
+    c.x                 = 101;
+    c.y                 = 82;
+    c.width             = 120;
+    c.height            = 80;
+    c.downscale         = 4;
+    const SSampleMap map  = sampleMapFor(c);
+    const SBlit      axes = blitOf(map, c);
+
+    std::mt19937 rng(20261230);
+    SPixels      framebuffer(c.framebufferWidth, c.framebufferHeight), sample(map.width, map.height);
+    for (auto& value : framebuffer.values)
+        value = static_cast<float>(rng() % 1024) / 1023.0f;
+    blit(framebuffer, sample, axes, CRegion(0, 0, map.width, map.height));
+
+    double worst = 0.0;
+    for (int y = 0; y < map.height; y++) {
+        for (int x = 0; x < map.width; x++) {
+            double mean = 0.0;
+            for (int pixel = 0; pixel < 16; pixel++)
+                mean += framebuffer.row(map.srcY0 + 4 * y + pixel / 4)[map.srcX0 + 4 * x + pixel % 4] / 16.0;
+            worst = std::max(worst, std::fabs(mean - sample.row(y)[x]));
+        }
+    }
+    check(map.width == 60 && map.height == 50 && worst < 1e-5, "at a quarter each texel is the mean of the 4x4 pixels under it");
 }
 
 // A window nearly as large as the screen and a little off it (a full-height window dragged down), where the half
@@ -963,6 +1021,7 @@ void staleChecks() {
 
 int main() {
     replayPlans();
+    quarterSampleChecks();
     screenEdgeChecks();
     roundingChecks();
     rectangleChecks();

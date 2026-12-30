@@ -140,7 +140,7 @@ const float FOCUS_LIGHT_REACH = 24.0;      // deeper, the light is under a third
 #endif
 
 #ifdef HYPRGLASS_FEATURE_FROST
-uniform sampler2D frostTex;  // tex blurred further, at half its size: same UVs as tex
+uniform sampler2D frostTex;  // tex blurred further, at its size or half of it: same UVs as tex
 uniform float frostAmount;   // frost times its ease, > 0
 
 const float FROST_SATURATION_LIFT = 0.35; // frosted glass reads slightly more colourful ...
@@ -789,6 +789,28 @@ void main() {
         // because the GL_ONE source factor adds raw color regardless of alpha.
         fragColor = vec4(color * glassA, glassA);
     }
+}
+)GLSL"},
+
+    // Each fragment is a texel of the sample: the mean of the 4x4 framebuffer pixels under it.
+    // Four bilinear fetches at the corners of the middle 2x2 weigh all sixteen alike.
+    {"quartersample.frag", R"GLSL(
+#version 300 es
+precision highp float;
+
+uniform sampler2D tex;
+uniform vec2 pixelsPerTexel;
+uniform vec2 originPx;      // framebuffer pixel under texel (0, 0), can be negative
+uniform vec4 readPx;        // centres of the first and last pixel to read: past them the frame may not be redrawn
+uniform vec2 invSourceSize;
+
+layout(location = 0) out vec4 fragColor;
+
+void main() {
+    vec2 at   = gl_FragCoord.xy * pixelsPerTexel + originPx;
+    vec2 low  = clamp(at - 1.0, readPx.xy, readPx.zw) * invSourceSize;
+    vec2 high = clamp(at + 1.0, readPx.xy, readPx.zw) * invSourceSize;
+    fragColor = 0.25 * (texture(tex, low) + texture(tex, vec2(high.x, low.y)) + texture(tex, vec2(low.x, high.y)) + texture(tex, high));
 }
 )GLSL"},
 
