@@ -161,16 +161,21 @@ bool CGlassLayerSurface::xraySnapshotCovers(Render::CRenderContext& ctx, PHLMONI
 }
 
 CGlassLayerSurface::SSettingsChain CGlassLayerSurface::settingsChain() const {
+    const auto layerSurface = m_layerSurface.lock();
+    return settingsChain(layerSurface ? &layerSurface->m_namespace : nullptr, m_target);
+}
+
+CGlassLayerSurface::SSettingsChain CGlassLayerSurface::settingsChain(const std::string* layerNamespace, ETarget target) {
     const SLayerNamespaceSettings* namespaceSettings = nullptr;
-    if (const auto layerSurface = m_layerSurface.lock()) {
+    if (layerNamespace) {
         const auto& settings = g_pGlobalState->layerNamespaceSettings;
-        if (const auto it = settings.find(layerSurface->m_namespace); it != settings.end())
+        if (const auto it = settings.find(*layerNamespace); it != settings.end())
             namespaceSettings = &it->second;
     }
 
     SSettingsChain chain;
     const auto     append = [&chain](SSurfaceGlassSettings settings) { chain.levels[chain.count++] = std::move(settings); };
-    if (m_target == ETarget::POPUP) {
+    if (target == ETarget::POPUP) {
         append(namespaceSettings ? namespaceSettings->popups : SSurfaceGlassSettings{});
         append(globalLayerSettings(g_pGlobalState->config, true));
     }
@@ -180,8 +185,13 @@ CGlassLayerSurface::SSettingsChain CGlassLayerSurface::settingsChain() const {
 }
 
 std::string CGlassLayerSurface::resolvePresetName() const {
+    const auto layerSurface = m_layerSurface.lock();
+    return resolvePresetName(layerSurface ? &layerSurface->m_namespace : nullptr, m_target);
+}
+
+std::string CGlassLayerSurface::resolvePresetName(const std::string* layerNamespace, ETarget target) {
     try {
-        if (auto preset = settingsChain().first(&SSurfaceGlassSettings::preset))
+        if (auto preset = settingsChain(layerNamespace, target).first(&SSurfaceGlassSettings::preset))
             return std::move(*preset);
 
         // Fall back to global default preset

@@ -2,6 +2,33 @@
 
 Developer reference for `hyprctl hyprglass stats` and `hyprctl hyprglass items`. Back to the [README](../README.md).
 
+## Layer status
+
+```bash
+hyprctl -j hyprglass status waybar
+```
+
+A namespace argument adds a `layer` object to [status](../README.md#status), even before the layer maps:
+
+```json
+{
+  "namespace": "waybar",
+  "included": true,
+  "preset": "subtle",
+  "active": true,
+  "reason": null
+}
+```
+
+- `included` follows the current layer rules: an exclusion wins, and an empty include list or `hg.layer("*")` includes unlisted names. A query for `*` checks that literal namespace.
+- `preset` names the renderer's selected preset, which individual layer settings can override. It is `null` outside the include rules.
+- `active` and `reason` follow `features.layers` for included names, even while `shaders` is `pending`; outside the include rules they are `false` and `not_included`.
+- `active` describes eligibility for glass. Individual draws still depend on the surface and its mask.
+
+A paused plugin has no status command. See [Status](../README.md#status) for the plugin list and pause reasons.
+
+## Performance counters
+
 Options of the `debug` table in `hg.config`.
 
 | Option | Type | Default | Description |

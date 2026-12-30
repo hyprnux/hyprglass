@@ -14,6 +14,7 @@
 #include "Hash.hpp"
 #include "ItemHints.hpp"
 #include "LayerGeometry.hpp"
+#include "LayerNamespace.hpp"
 #include "LoadGuard.hpp"
 #include "PluginConfig.hpp"
 #include "RenderGuards.hpp"
@@ -332,20 +333,7 @@ static void onRenderStage(const Event::SRenderStageEvent event) {
 // ── Layer surface support ────────────────────────────────────────────────────
 
 static bool shouldGlassLayer(PHLLS layerSurface) {
-    if (!layerSurface)
-        return false;
-
-    const auto& ns = layerSurface->m_namespace;
-
-    // Exclusion takes priority
-    if (g_pGlobalState->layerNamespaceExclude.contains(ns))
-        return false;
-
-    const auto& include = g_pGlobalState->layerNamespaceFilter;
-    if (include.empty() || include.contains(LAYER_NAMESPACE_WILDCARD))
-        return true;
-
-    return include.contains(ns);
+    return layerSurface && includesLayerNamespace(layerSurface->m_namespace, g_pGlobalState->layerNamespaceFilter, g_pGlobalState->layerNamespaceExclude);
 }
 
 // hg.layer(ns, { popups = { enabled } }), else layers.popups.enabled.

@@ -1,6 +1,7 @@
 #include "PluginConfig.hpp"
 #include "BuiltInPresets.hpp"
 #include "Globals.hpp"
+#include "LayerNamespace.hpp"
 
 #include <algorithm>
 #include <array>
