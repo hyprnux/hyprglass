@@ -713,7 +713,7 @@ bool buildFrostCopy(Render::CRenderContext& ctx, const SP<Render::IFramebuffer>&
 
 // The optional effects (ShaderVariants.hpp) this draw's resolved settings turn on.
 // Must stay GLASS_FEATURE_NONE whenever every effect is at its off value, so the
-// draw runs the default program.
+// draw runs the default program, or its GLASS_FEATURE_PLAIN form.
 static GlassFeatureMask glassFeaturesFor(float edgeHeight, float focusLight, bool frost, bool contour) {
     GlassFeatureMask features = GLASS_FEATURE_NONE;
     if (edgeHeight > 0.0f)
@@ -753,7 +753,20 @@ void applyGlassEffect(Render::CRenderContext& ctx,
     const bool  frosted         = !mask && frost && frost->copy && frost->copy->getTexture() && frost->amount > Frost::MINIMUM_AMOUNT;
     // layers only too, and only when the layer has a field to draw
     const bool  wantsContour    = mask && mask->contourTextureId != 0 && mask->contourReferencePx > 0.0f;
-    const auto  features        = glassFeaturesFor(edgeHeightValue, focusLightValue, frosted, wantsContour);
+    const bool  mapped          = adaptiveMap && adaptiveMap->texture != 0;
+    // a rounding_power window rule bypasses Hyprland's [2, 10] clamp; <= 0 is NaN in the SDF
+    const float safeRoundingPower = std::max(roundingPower, 1.0f);
+
+    const float noiseStrengthValue    = resolvePresetFloat(resolveContext, &SPresetValues::noiseStrength, &SOverridableConfig::noiseStrength);
+    const float refractionFlowValue   = resolvePresetFloat(resolveContext, &SPresetValues::refractionFlow, &SOverridableConfig::refractionFlow);
+    const float refractionSpreadValue = resolvePresetFloat(resolveContext, &SPresetValues::refractionSpread, &SOverridableConfig::refractionSpread);
+    const float bevelStrengthValue    = resolvePresetFloat(resolveContext, &SPresetValues::bevelStrength, &SOverridableConfig::bevelStrength);
+    const float specularAngleValue    = resolvePresetFloat(resolveContext, &SPresetValues::specularAngle, &SOverridableConfig::specularAngle);
+    // the same bounds as the shader's own (the HAS_ macros in Shaders.hpp)
+    const bool  plain = !mask && !mapped && safeRoundingPower == 2.0f && noiseStrengthValue <= 0.001f && refractionFlowValue <= 0.001f &&
+        refractionSpreadValue >= 0.999f && bevelStrengthValue <= 0.001f && std::fabs(specularAngleValue) <= 0.001f;
+
+    const auto  features = glassFeaturesFor(edgeHeightValue, focusLightValue, frosted, wantsContour) | (plain ? GLASS_FEATURE_PLAIN : GLASS_FEATURE_NONE);
 
     // Before any GL binding: a variant's first use compiles it, which rebinds the VAO and array buffer.
     const auto& program  = g_pGlobalState->shaderManager.glassProgram(features);
@@ -801,9 +814,6 @@ void applyGlassEffect(Render::CRenderContext& ctx,
     shader->setUniformFloat2(SHADER_FULL_SIZE,
         static_cast<float>(fullSize.x), static_cast<float>(fullSize.y));
 
-    // a rounding_power window rule bypasses Hyprland's [2, 10] clamp; <= 0 is NaN in the SDF
-    const float safeRoundingPower = std::max(roundingPower, 1.0f);
-
     // The glass shape within the drawn box (see SMaskInfo::glassBoxSizePx): only
     // subsurface items and shaped layers set one; the sentinel (negative) means the whole box.
     // Bezel, lens and refraction are sized and centred on it, not on the drawn box.
@@ -845,18 +855,18 @@ void applyGlassEffect(Render::CRenderContext& ctx,
     const float refractionStrengthValue = resolvePresetFloat(
         resolveContext, &SPresetValues::refractionStrength, &SOverridableConfig::refractionStrength, GlobalDefaults::REFRACTION_STRENGTH);
     glUniform1f(uniforms.refractionStrength,  std::isfinite(refractionStrengthValue) ? refractionStrengthValue : 0.0f);
-    glUniform1f(uniforms.noiseStrength,       resolvePresetFloat(resolveContext, &SPresetValues::noiseStrength, &SOverridableConfig::noiseStrength));
+    glUniform1f(uniforms.noiseStrength,       noiseStrengthValue);
     glUniform1f(uniforms.chromaticAberration, resolvePresetFloat(resolveContext, &SPresetValues::chromaticAberration, &SOverridableConfig::chromaticAberration));
     glUniform1f(uniforms.fresnelStrength,     resolvePresetFloat(resolveContext, &SPresetValues::fresnelStrength, &SOverridableConfig::fresnelStrength));
     glUniform1f(uniforms.specularStrength,    resolvePresetFloat(resolveContext, &SPresetValues::specularStrength, &SOverridableConfig::specularStrength));
-    glUniform1f(uniforms.specularAngle,       resolvePresetFloat(resolveContext, &SPresetValues::specularAngle, &SOverridableConfig::specularAngle));
+    glUniform1f(uniforms.specularAngle,       specularAngleValue);
     glUniform1f(uniforms.glassOpacity,        resolvePresetFloat(resolveContext, &SPresetValues::glassOpacity, &SOverridableConfig::glassOpacity, GlobalDefaults::GLASS_OPACITY) * alpha);
     glUniform1f(uniforms.edgeThickness,       edgeThicknessValue);
     glUniform1f(uniforms.lensDistortion,      lensDistortionValue);
-    glUniform1f(uniforms.refractionFlow,      resolvePresetFloat(resolveContext, &SPresetValues::refractionFlow, &SOverridableConfig::refractionFlow));
-    glUniform1f(uniforms.refractionSpread,    resolvePresetFloat(resolveContext, &SPresetValues::refractionSpread, &SOverridableConfig::refractionSpread));
+    glUniform1f(uniforms.refractionFlow,      refractionFlowValue);
+    glUniform1f(uniforms.refractionSpread,    refractionSpreadValue);
     glUniform1f(uniforms.fresnelTint,         resolvePresetFloat(resolveContext, &SPresetValues::fresnelTint, &SOverridableConfig::fresnelTint));
-    glUniform1f(uniforms.bevelStrength,       resolvePresetFloat(resolveContext, &SPresetValues::bevelStrength, &SOverridableConfig::bevelStrength));
+    glUniform1f(uniforms.bevelStrength,       bevelStrengthValue);
     glUniform1f(uniforms.bevelSize,           resolvePresetFloat(resolveContext, &SPresetValues::bevelSize, &SOverridableConfig::bevelSize));
     glUniform1f(uniforms.bevelTint,           resolvePresetFloat(resolveContext, &SPresetValues::bevelTint, &SOverridableConfig::bevelTint));
     glUniform1f(uniforms.bevelAngle,          resolvePresetFloat(resolveContext, &SPresetValues::bevelAngle, &SOverridableConfig::bevelAngle));
@@ -902,7 +912,6 @@ void applyGlassEffect(Render::CRenderContext& ctx,
     const STint tint = resolveTint(resolveContext);
     glUniform3f(uniforms.tintColor, tint.color.r, tint.color.g, tint.color.b);
     glUniform1f(uniforms.tintAlpha, tint.alpha);
-    const bool mapped = adaptiveMap && adaptiveMap->texture != 0;
     // with no gain drawn its colour is not resolved: the shader mixes it in at alpha 0
     if (gainAlpha || mapped) {
         const SurfaceContrast::SRgb gain = resolveGainColor(resolveContext);

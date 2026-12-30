@@ -27,3 +27,19 @@ The frosted copy of `frost` is a quarter of the framebuffer over a half-resoluti
 Measured on a test pattern of thin lines and hard edges, away from the screen edges: 4 colour steps of 255 at most with `subtle`, 0.15 on average.
 
 Near a screen edge the difference is larger, up to 1.5 pixels of position, and there the quarter is the right one: the blit rounds its destination there and stretches the backdrop to fit.
+
+## The glass program
+
+A window with none of `noise_strength`, `bevel_strength`, `refraction_flow`, `refraction_spread`, `specular_angle` and the local `adaptive_mode` in use, and a `rounding_power` of 2, draws with a form of the program that has them compiled out (`GLASS_FEATURE_PLAIN` in `src/ShaderVariants.hpp`). It computes the same picture with fewer instructions.
+
+## Cost
+
+Hyprland's render engine time, headless on an Intel Arc A380: three monitors (3840x2160 and two 2560x1440), a 24 fps video wallpaper on each, two `subtle` windows on each, `live_resample_fps` at 30.
+
+| | Busy |
+|---|---|
+| Glass off | 22.1% |
+| Half resolution, one program | 31.3% |
+| Quarter resolution, plain program | 28.0% |
+
+Of the 9.2 points at half resolution, the blur passes took 3.7, the copy 0.9, the glass program 2.9 and blending a layer of that size 1.7.

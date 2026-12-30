@@ -22,6 +22,9 @@ inline constexpr GlassFeatureMask GLASS_FEATURE_FOCUS_LIGHT = 1u << 1;
 inline constexpr GlassFeatureMask GLASS_FEATURE_FROST = 1u << 2;
 // A layer with mask_mode = contour: its edge follows a traced outline (Contour.hpp).
 inline constexpr GlassFeatureMask GLASS_FEATURE_CONTOUR = 1u << 3;
+// Not an effect: a window whose settings leave the default program's optional parts off. They are
+// compiled out, 824 -> 346 instructions on Intel (2026-12-29). The picture is the same.
+inline constexpr GlassFeatureMask GLASS_FEATURE_PLAIN = 1u << 4;
 
 struct SGlassFeatureDefine {
     GlassFeatureMask bit;
@@ -34,6 +37,7 @@ inline constexpr std::array GLASS_FEATURE_DEFINES{
     SGlassFeatureDefine{GLASS_FEATURE_FOCUS_LIGHT, "HYPRGLASS_FEATURE_FOCUS_LIGHT"},
     SGlassFeatureDefine{GLASS_FEATURE_FROST, "HYPRGLASS_FEATURE_FROST"},
     SGlassFeatureDefine{GLASS_FEATURE_CONTOUR, "HYPRGLASS_FEATURE_CONTOUR"},
+    SGlassFeatureDefine{GLASS_FEATURE_PLAIN, "HYPRGLASS_FEATURE_PLAIN"},
 };
 
 [[nodiscard]] consteval GlassFeatureMask allGlassFeatures() {

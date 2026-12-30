@@ -156,6 +156,31 @@ uniform float contourReferencePx; // the bezel is a fraction of this, not of the
 uniform float contourReachPx;     // where the field stops; the edge effects fade out before it
 #endif
 
+// What a draw's settings leave off. A plain window's program (GLASS_FEATURE_PLAIN) has all of
+// it compiled out; the others ask per draw.
+#ifdef HYPRGLASS_FEATURE_PLAIN
+#define HAS_MASK false
+#define HAS_ADAPTIVE_MAP false
+#define HAS_REFRACTION_SPREAD false
+#define HAS_REFRACTION_FLOW false
+#define HAS_NOISE false
+#define HAS_BEVEL false
+#define HAS_SPECULAR_ANGLE false
+#define ROUND_CORNERS true
+#else
+#define HAS_MASK (useMask == 1)
+#define HAS_ADAPTIVE_MAP (adaptiveLocal != 0)
+#define HAS_REFRACTION_SPREAD (refractionSpread < 0.999)
+#define HAS_REFRACTION_FLOW (refractionFlow > 0.001)
+#define HAS_NOISE (noiseStrength > 0.001)
+#define HAS_BEVEL (bevelStrength > 0.001)
+#define HAS_SPECULAR_ANGLE (abs(specularAngle) > 0.001)
+#define ROUND_CORNERS (roundingPower == 2.0)
+#endif
+
+// edgeProximity under which the rim glow, highlight and inner shadow (all of its square) do not show
+const float RIM_LIGHT_FLOOR = 0.02;
+
 in vec2 v_texcoord;
 layout(location = 0) out vec4 fragColor;
 
@@ -198,7 +223,7 @@ float lpNorm(vec2 v, float p, float invP) {
     // Exact identity: pow(x^2+y^2, 0.5) == length(v) when p == 2.0 (the
     // Hyprland default). Native sqrt is a single correctly-rounded hardware
     // op vs. two pow()s (exp2/log2-based) + a third pow() for the outer root.
-    if (p == 2.0) return length(v);
+    if (ROUND_CORNERS) return length(v);
     return pow(pow(abs(v.x), p) + pow(abs(v.y), p), invP);
 }
 
@@ -219,6 +244,10 @@ float pickCornerRadius(vec2 p, vec4 cornerRadii) {
 float getRoundedBoxSDF(vec2 posPx, vec2 boxSizePx, vec4 cornerRadii) {
     vec2 p = posPx - boxSizePx * 0.5;
     vec2 halfSize = boxSizePx * 0.5;
+    // most pixels are in no corner: there it is the distance to the nearest edge
+    vec2 edges = halfSize - abs(p);
+    if (max(edges.x, edges.y) >= max(max(cornerRadii.x, cornerRadii.y), max(cornerRadii.z, cornerRadii.w)))
+        return -min(edges.x, edges.y);
     float r = pickCornerRadius(p, cornerRadii);
     float clampedR = min(r, min(halfSize.x, halfSize.y));
     vec2 q = abs(p) - halfSize + clampedR;
@@ -317,7 +346,7 @@ vec2 sdfOutwardNormal(vec2 uv) {
 
 // The edge distance main() uses (bevelSdf), so the rim normal has no crease either.
 float lensEdgeSDF(vec2 uv) {
-    return roundingPower == 2.0 ? getBevelSDF(uv) : getCornerSDF(uv);
+    return ROUND_CORNERS ? getBevelSDF(uv) : getCornerSDF(uv);
 }
 
 // Inward distance, in px, between where the eye ray enters the glass and where
@@ -353,7 +382,7 @@ void main() {
     // For windows, hasMask is false and this block is skipped entirely.
     vec4 surfacePixel = vec4(0.0);
     float maskRamp = 1.0;
-    bool hasMask = (useMask == 1);
+    bool hasMask = HAS_MASK;
     if (hasMask) {
         vec2 maskUV = uv * maskUVScale + maskUVOffset;
         surfacePixel = texture(maskTex, clamp(maskUV, 0.001, 0.999));
@@ -447,7 +476,7 @@ void main() {
                           (1.0 - smoothstep(0.5 * contourReachPx, contourReachPx, -bevelSdf));
     vec2 inwardDir = -contourOutward;
 #else
-    float bevelSdf = roundingPower == 2.0 ? getBevelSDF(uv) : cornerSdf;
+    float bevelSdf = ROUND_CORNERS ? getBevelSDF(uv) : cornerSdf;
     float edgeProximity = min(exp(bevelSdf * invBezelWidthPx), 1.0);
     vec2 inwardDir = refractionDir(glassUV);
     vec2 posPx = (glassUV - 0.5) * glassBoxSizePx; // pixel-space position for the edge-flow direction below
@@ -505,7 +534,7 @@ void main() {
     // ========================================
     float refractionPx = refractionStrength * 50.0;
     float lensFalloff = edgeProximity;
-    if (refractionSpread < 0.999) {
+    if (HAS_REFRACTION_SPREAD) {
         // rim-only lens: window the exponential tail so the centre stays flat
         float depth = -bevelSdf;
         float tailWindow = 1.0 - smoothstep(1.5 * bezelWidthPx, 3.0 * bezelWidthPx, depth);
@@ -515,7 +544,7 @@ void main() {
     vec2 dir = inwardDir;
 #ifndef HYPRGLASS_FEATURE_CONTOUR
     // (a traced outline already pulls along each edge's own normal)
-    if (refractionFlow > 0.001) {
+    if (HAS_REFRACTION_FLOW) {
         // pull along the edges instead of toward the centre
         vec2 mixedDir = mix(inwardDir, edgeDir(posPx), refractionFlow);
         float mixedLen = length(mixedDir);
@@ -594,7 +623,7 @@ void main() {
     // to the full [0,1] adaptive range, creating visible per-region differentiation
     float lumCurve = smoothstep(0.25, 0.55, blurredLum);
     float gainA = gainAlpha;
-    if (adaptiveLocal != 0) {
+    if (HAS_ADAPTIVE_MAP) {
         // smooth, texel-centre aware interpolation of the map
         vec2 st = clamp(uv * adaptiveMapUVScale + adaptiveMapUVOffset, 0.0, 1.0) * adaptiveMapSize - 0.5;
         st = floor(st) + smoothstep(0.0, 1.0, fract(st));
@@ -656,13 +685,13 @@ void main() {
     // Hashed on box-local pixels so the grain moves with the glass and keeps
     // its size on any window; after the tint so the tint does not fade it.
     // ========================================
-    if (noiseStrength > 0.001)
+    if (HAS_NOISE)
         color += (pixelHash(floor(uv * fullSize)) - 0.5) * noiseStrength * 0.1;
 
     // ========================================
     // BEVEL — thin lit line hugging the edge, brightest on the side facing the light
     // ========================================
-    if (bevelStrength > 0.001) {
+    if (HAS_BEVEL) {
         float sizePx = max(bevelSize * monitorScale, 1.0);   // logical px, uniform across monitor scales
         float core = 0.25 * sizePx;
         float tail = sizePx;
@@ -689,55 +718,58 @@ void main() {
         tintSource = mix(mix(tintSource, bevelLight, bevelLit), vec3(0.0), bevelDark);
     }
 
-    // ========================================
-    // FRESNEL RIM GLOW (edge zone)
-    // ========================================
-    if (fresnelStrength > 0.001) {
-        float fresnel = edgeProximity * edgeProximity * fresnelStrength * 0.15;
-        vec3 fresnelLight = vec3(1.0);
-        if (fresnelColorAlpha > 0.001) fresnelLight = mix(vec3(1.0), fresnelColor, fresnelColorAlpha);   // chosen colour, then the tint below
-        if (fresnelTint > 0.001) {
-            // rim light in the background's own hue, at full brightness so the gain matches white
-            float maxC = max(max(tintSource.r, tintSource.g), tintSource.b);
-            fresnelLight = mix(fresnelLight, maxC > 0.001 ? tintSource / maxC : vec3(1.0), fresnelTint);
+    // the three below are under a tenth of a colour step past this
+    if (edgeProximity > RIM_LIGHT_FLOOR) {
+        // ========================================
+        // FRESNEL RIM GLOW (edge zone)
+        // ========================================
+        if (fresnelStrength > 0.001) {
+            float fresnel = edgeProximity * edgeProximity * fresnelStrength * 0.15;
+            vec3 fresnelLight = vec3(1.0);
+            if (fresnelColorAlpha > 0.001) fresnelLight = mix(vec3(1.0), fresnelColor, fresnelColorAlpha);   // chosen colour, then the tint below
+            if (fresnelTint > 0.001) {
+                // rim light in the background's own hue, at full brightness so the gain matches white
+                float maxC = max(max(tintSource.r, tintSource.g), tintSource.b);
+                fresnelLight = mix(fresnelLight, maxC > 0.001 ? tintSource / maxC : vec3(1.0), fresnelTint);
+            }
+            color += fresnelLight * fresnel;
         }
-        color += fresnelLight * fresnel;
-    }
 
-    // ========================================
-    // SPECULAR — subtle top highlight (edge zone)
-    // ========================================
-    if (specularStrength > 0.001) {
+        // ========================================
+        // SPECULAR — subtle top highlight (edge zone)
+        // ========================================
+        if (specularStrength > 0.001) {
 #ifdef HYPRGLASS_FEATURE_CONTOUR
-        // the edge facing the light, like the top of a box at angle 0
-        float specT = clamp(0.5 + 0.5 * dot(contourOutward, lightDir(specularAngle)), 0.0, 1.0);
+            // the edge facing the light, like the top of a box at angle 0
+            float specT = clamp(0.5 + 0.5 * dot(contourOutward, lightDir(specularAngle)), 0.0, 1.0);
 #else
-        float specT = max(1.0 - glassUV.y, 0.0);
-        if (abs(specularAngle) > 0.001) {
-            // rotate the highlight gradient toward the light: at angle 0, lightDir gives
-            // (0,-1) and dot(glassUV-0.5, L) = 0.5-glassUV.y, so 0.5+dot(...) reduces to 1-glassUV.y exactly
-            vec2 L = lightDir(specularAngle);
-            specT = clamp(0.5 + dot(glassUV - 0.5, L), 0.0, 1.0);
+            float specT = max(1.0 - glassUV.y, 0.0);
+            if (HAS_SPECULAR_ANGLE) {
+                // rotate the highlight gradient toward the light: at angle 0, lightDir gives
+                // (0,-1) and dot(glassUV-0.5, L) = 0.5-glassUV.y, so 0.5+dot(...) reduces to 1-glassUV.y exactly
+                vec2 L = lightDir(specularAngle);
+                specT = clamp(0.5 + dot(glassUV - 0.5, L), 0.0, 1.0);
+            }
+#endif
+            float topBias = pow(specT, 2.0);
+            float spec = topBias * edgeProximity * edgeProximity * specularStrength * 0.08;
+            color += vec3(1.0, 0.99, 0.97) * spec;
         }
-#endif
-        float topBias = pow(specT, 2.0);
-        float spec = topBias * edgeProximity * edgeProximity * specularStrength * 0.08;
-        color += vec3(1.0, 0.99, 0.97) * spec;
-    }
 
-    // ========================================
-    // INNER SHADOW (bottom rim)
-    // ========================================
-    {
+        // ========================================
+        // INNER SHADOW (bottom rim)
+        // ========================================
+        {
 #ifdef HYPRGLASS_FEATURE_CONTOUR
-        // the edge facing away from the light: 1 at the bottom, a quarter at the sides, like a box
-        float bottomBias = pow(0.5 + 0.5 * contourOutward.y, 2.0);
+            // the edge facing away from the light: 1 at the bottom, a quarter at the sides, like a box
+            float bottomBias = pow(0.5 + 0.5 * contourOutward.y, 2.0);
 #else
-        // max(): item fragments just above the glass box have glassUV.y < 0, where pow() is undefined
-        float bottomBias = pow(max(glassUV.y, 0.0), 2.0);
+            // max(): item fragments just above the glass box have glassUV.y < 0, where pow() is undefined
+            float bottomBias = pow(max(glassUV.y, 0.0), 2.0);
 #endif
-        float shadow = bottomBias * edgeProximity * edgeProximity * 0.06;
-        color *= 1.0 - shadow;
+            float shadow = bottomBias * edgeProximity * edgeProximity * 0.06;
+            color *= 1.0 - shadow;
+        }
     }
 
 #ifdef HYPRGLASS_FEATURE_FOCUS_LIGHT
@@ -752,8 +784,8 @@ void main() {
         float profile = exp(-lineT * lineT) + FOCUS_LIGHT_SHEEN * exp(-depthLogical / FOCUS_LIGHT_SHEEN_FALLOFF);
 
         // outward normal of the same crease-free distance, so the corners light without a seam
-        float sdfRight = roundingPower == 2.0 ? getBevelSDF(uv + vec2(invFullSize.x, 0.0)) : getCornerSDF(uv + vec2(invFullSize.x, 0.0));
-        float sdfDown  = roundingPower == 2.0 ? getBevelSDF(uv + vec2(0.0, invFullSize.y)) : getCornerSDF(uv + vec2(0.0, invFullSize.y));
+        float sdfRight = ROUND_CORNERS ? getBevelSDF(uv + vec2(invFullSize.x, 0.0)) : getCornerSDF(uv + vec2(invFullSize.x, 0.0));
+        float sdfDown  = ROUND_CORNERS ? getBevelSDF(uv + vec2(0.0, invFullSize.y)) : getCornerSDF(uv + vec2(0.0, invFullSize.y));
         vec2  grad     = vec2(sdfRight - bevelSdf, sdfDown - bevelSdf);
         float gradLen  = length(grad);
         vec2  outward  = gradLen > 1e-4 ? grad / gradLen : vec2(0.0, -1.0);
