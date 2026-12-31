@@ -23,6 +23,8 @@ class CGlassLayerSurface {
     explicit CGlassLayerSurface(PHLLS layerSurface, WP<Desktop::View::CPopup> popup = {});
     ~CGlassLayerSurface();
 
+    [[nodiscard]] static std::string resolvePresetName(const std::string* layerNamespace, ETarget target = ETarget::SURFACE);
+
     [[nodiscard]] ETarget target() const { return m_target; }
 
     // POPUP: the popup, nullptr once it is gone. CPopup is shared-owned, so locking it is safe.
@@ -222,6 +224,7 @@ class CGlassLayerSurface {
         }
     };
     [[nodiscard]] SSettingsChain settingsChain() const;
+    [[nodiscard]] static SSettingsChain settingsChain(const std::string* layerNamespace, ETarget target);
 
     // The root surface whose content and ext-background-effect state this glass follows.
     [[nodiscard]] SP<Desktop::View::CWLSurface> contentRoot() const;

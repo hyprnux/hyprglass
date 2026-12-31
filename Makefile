@@ -104,11 +104,15 @@ $(TEST_DIR)/memfd-load-test: tests/MemfdLoadTest.cpp src/MemfdLoad.cpp src/Memfd
 $(TEST_DIR)/contrast-test: tests/ContrastTest.cpp src/SurfaceContrast.cpp src/SurfaceContrast.hpp | $(TEST_DIR)
 	@$(CXX) -g -O1 -std=c++23 -Wall -Wextra -Isrc tests/ContrastTest.cpp src/SurfaceContrast.cpp -o $@
 
+$(TEST_DIR)/layer-namespace-test: tests/LayerNamespaceTest.cpp src/LayerNamespace.hpp | $(TEST_DIR)
+	@$(CXX) -g -O1 -std=c++23 -Wall -Wextra -Isrc $< -o $@
+
 test-contrast: $(TEST_DIR)/contrast-test
 	$(TEST_DIR)/contrast-test
 
-test: $(TEST_DIR)/memfd-load-test $(TEST_DIR)/libmemfd-test-a.so $(TEST_DIR)/libmemfd-test-b.so
+test: $(TEST_DIR)/memfd-load-test $(TEST_DIR)/libmemfd-test-a.so $(TEST_DIR)/libmemfd-test-b.so $(TEST_DIR)/layer-namespace-test
 	$(TEST_DIR)/memfd-load-test $(TEST_DIR)/libmemfd-test-a.so $(TEST_DIR)/libmemfd-test-b.so
+	$(TEST_DIR)/layer-namespace-test
 
 clean:
 	rm -f $(OBJ) $(TARGET) $(ITEM_HELPER_BLOB_OBJ) $(HELPER_OBJ) $(HELPER_SO) $(PROTOCOL_HEADER) $(PROTOCOL_CODE)

@@ -1,8 +1,10 @@
 #include "Diagnostics.hpp"
 #include "Globals.hpp"
 #include "GlassDecoration.hpp"
+#include "GlassLayerSurface.hpp"
 #include "GlassSubsurfaceState.hpp"
 #include "ItemHints.hpp"
+#include "LayerNamespace.hpp"
 
 #include <algorithm>
 #include <array>
@@ -388,7 +390,23 @@ struct SFeatureStatus {
     [[nodiscard]] bool active() const noexcept { return reason.empty(); }
 };
 
-std::string formatStatus(IPC::Socket1::eOutputFormat format) {
+std::string formatLayerStatus(const std::string& name, const SFeatureStatus& layers, IPC::Socket1::eOutputFormat format) {
+    const auto& state    = *g_pGlobalState;
+    const bool  included = includesLayerNamespace(name, state.layerNamespaceFilter, state.layerNamespaceExclude);
+    const auto  reason   = included ? layers.reason : "not_included";
+    const auto  preset   = included ? CGlassLayerSurface::resolvePresetName(&name) : std::string{};
+
+    if (format == IPC::Socket1::eOutputFormat::FORMAT_JSON)
+        return std::format(",\n  \"layer\": {{\"namespace\": \"{}\", \"included\": {}, \"preset\": {}, \"active\": {}, \"reason\": {}}}",
+                           escapeJSONStrings(name), included ? "true" : "false",
+                           included ? std::format("\"{}\"", escapeJSONStrings(preset)) : "null", reason.empty() ? "true" : "false",
+                           reason.empty() ? "null" : std::format("\"{}\"", reason));
+
+    return std::format("  layer \"{}\": {}   preset: {}\n", escapeJSONStrings(name), reason.empty() ? "active" : reason,
+                       included ? escapeJSONStrings(preset) : "-");
+}
+
+std::string formatStatus(IPC::Socket1::eOutputFormat format, std::string_view layerNamespace = {}) {
     // Registered after g_pGlobalState is created and unregistered before it is reset.
     const auto& config = g_pGlobalState->config;
 
@@ -435,6 +453,7 @@ std::string formatStatus(IPC::Socket1::eOutputFormat format) {
         popups.reason = "hook_missing";
 
     const bool active = windows.active() || layers.active() || subsurfaces.active();
+    const auto layer = layerNamespace.empty() ? std::string{} : formatLayerStatus(std::string(layerNamespace), layers, format);
 
     if (format == IPC::Socket1::eOutputFormat::FORMAT_JSON) {
         auto featureJson = [](const SFeatureStatus& status) {
@@ -442,9 +461,9 @@ std::string formatStatus(IPC::Socket1::eOutputFormat format) {
                                status.active() ? std::string("null") : std::format("\"{}\"", status.reason));
         };
         return std::format("{{\n  \"schema\": {}, \"version\": \"{}\", \"versionCheck\": \"{}\", \"active\": {}, \"shaders\": \"{}\", \"itemProtocol\": {},\n"
-                           "  \"features\": {{\n    \"windows\": {},\n    \"layers\": {},\n    \"popups\": {},\n    \"subsurfaces\": {}\n  }}\n}}\n",
+                           "  \"features\": {{\n    \"windows\": {},\n    \"layers\": {},\n    \"popups\": {},\n    \"subsurfaces\": {}\n  }}{}\n}}\n",
                            STATUS_SCHEMA, escapeJSONStrings(std::string(PLUGIN_VERSION)), g_pGlobalState->versionCheck, active ? "true" : "false", shaders,
-                           protocolActive ? "true" : "false", featureJson(windows), featureJson(layers), featureJson(popups), featureJson(subsurfaces));
+                           protocolActive ? "true" : "false", featureJson(windows), featureJson(layers), featureJson(popups), featureJson(subsurfaces), layer);
     }
 
     auto featureText = [](const SFeatureStatus& status) {
@@ -462,6 +481,7 @@ std::string formatStatus(IPC::Socket1::eOutputFormat format) {
     out += std::format("  shaders: {}\n", shaders);
     out += std::format("  windows: {}   layers: {}   popups: {}   subsurfaces: {}\n", featureText(windows), featureText(layers), featureText(popups), featureText(subsurfaces));
     out += std::format("  hyprglass_item_v1 protocol: {}\n", protocolActive ? "active" : "inactive");
+    out += layer;
     return out;
 }
 
@@ -622,7 +642,11 @@ void registerHyprCtlCommand(HANDLE handle) {
             if (rest == "status")
                 return formatStatus(format);
 
-            return "hyprglass: usage: hyprctl hyprglass <status|stats [reset]|items>  (add -j for JSON, e.g. hyprctl -j hyprglass status)\n";
+            constexpr std::string_view STATUS_LAYER = "status ";
+            if (rest.starts_with(STATUS_LAYER) && rest.size() > STATUS_LAYER.size())
+                return formatStatus(format, rest.substr(STATUS_LAYER.size()));
+
+            return "hyprglass: usage: hyprctl hyprglass <status [namespace]|stats [reset]|items>  (add -j for JSON, e.g. hyprctl -j hyprglass status)\n";
         },
     });
 }

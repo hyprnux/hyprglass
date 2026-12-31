@@ -704,6 +704,12 @@ Plugin hyprglass by Hyprnux:
 	Description: Paused (hyprland_version): built for Hyprland 0.57, running 0.58
 ```
 
+Query a [layer namespace](docs/diagnostics.md#layer-status) before or after it maps:
+
+```bash
+hyprctl -j hyprglass status waybar
+```
+
 ## Performance diagnostics
 
 `hyprctl hyprglass stats` shows per-monitor counters and, with `debug = { timers = true }`, the GPU time of each stage. `hyprctl hyprglass items` lists the live subsurface glass items.
